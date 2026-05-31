@@ -1,0 +1,89 @@
+extends Node
+# Data — ship has multiple DECKS. Hull exterior is shared; each deck has
+# its own rooms + door layout + system mix.
+
+const ROOM_SIZE := 5.0
+const WALL_HEIGHT := 3.0
+const WALL_THICKNESS := 0.3
+
+const DECKS := [
+	{
+		"id": "cmd",
+		"name": "CMD DECK",
+		"accent": Color(0.40, 0.85, 1.0),
+		"rooms": [
+			{
+				"id": "bridge", "system": "pilot",
+				"center": Vector3(-2.5, 0, -2.5),
+				"accent": Color(1.00, 0.78, 0.42),
+			},
+			{
+				"id": "medbay", "system": "medbay",
+				"center": Vector3(2.5, 0, -2.5),
+				"accent": Color(0.55, 0.95, 0.85),
+			},
+			{
+				"id": "quarters", "system": "quarters",
+				"center": Vector3(-2.5, 0, 2.5),
+				"accent": Color(0.95, 0.62, 0.32),
+			},
+			{
+				"id": "workshop", "system": "weapons",
+				"center": Vector3(2.5, 0, 2.5),
+				"accent": Color(0.80, 0.30, 0.30),
+			},
+		],
+		"doors": [
+			{ "pos": Vector3(0, 0, -2.5), "axis": "vert",
+				"a": "bridge",   "b": "medbay" },
+			{ "pos": Vector3(0, 0,  2.5), "axis": "vert",
+				"a": "quarters", "b": "workshop" },
+			{ "pos": Vector3(-2.5, 0, 0), "axis": "horz",
+				"a": "bridge",   "b": "quarters" },
+			{ "pos": Vector3( 2.5, 0, 0), "axis": "horz",
+				"a": "medbay",   "b": "workshop" },
+		],
+	},
+	{
+		"id": "eng",
+		"name": "ENG DECK",
+		"accent": Color(1.0, 0.55, 0.20),
+		"rooms": [
+			{
+				"id": "engineering", "system": "engines",
+				"center": Vector3(-2.5, 0, -2.5),
+				"accent": Color(1.00, 0.50, 0.20),
+			},
+			{
+				"id": "reactor", "system": "power",
+				"center": Vector3(2.5, 0, -2.5),
+				"accent": Color(1.00, 0.40, 0.15),
+			},
+			{
+				"id": "cargo", "system": "cargo",
+				"center": Vector3(-2.5, 0, 2.5),
+				"accent": Color(0.65, 0.62, 0.58),
+			},
+			{
+				"id": "life_support", "system": "oxygen",
+				"center": Vector3(2.5, 0, 2.5),
+				"accent": Color(0.70, 0.95, 0.80),
+			},
+		],
+		"doors": [
+			{ "pos": Vector3(0, 0, -2.5), "axis": "vert",
+				"a": "engineering", "b": "reactor" },
+			{ "pos": Vector3(0, 0,  2.5), "axis": "vert",
+				"a": "cargo",       "b": "life_support" },
+			{ "pos": Vector3(-2.5, 0, 0), "axis": "horz",
+				"a": "engineering", "b": "cargo" },
+			{ "pos": Vector3( 2.5, 0, 0), "axis": "horz",
+				"a": "reactor",     "b": "life_support" },
+		],
+	},
+]
+
+# Position of the lift pad — shared between decks. Player must stand on
+# this tile (within ~1m) to switch decks.
+const LIFT_POS := Vector3(0, 0, 0)
+const LIFT_RADIUS := 1.2  # max distance from pad center to use the lift

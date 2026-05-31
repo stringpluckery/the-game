@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell(Get-Command python,python3,node,love,godot,dotnet -ErrorAction SilentlyContinue)"
+    ]
+  }
+}

@@ -1,0 +1,187 @@
+[gd_scene load_steps=12 format=3]
+
+[ext_resource type="Script" path="res://scripts/Combat.gd" id="1_combat"]
+[ext_resource type="Script" path="res://scripts/Ship.gd" id="2_ship"]
+[ext_resource type="Script" path="res://scripts/BottomPanel.gd" id="3_panel"]
+
+[sub_resource type="ProceduralSkyMaterial" id="sky_mat"]
+sky_top_color = Color(0.003, 0.006, 0.012, 1.0)
+sky_horizon_color = Color(0.006, 0.010, 0.018, 1.0)
+ground_bottom_color = Color(0.002, 0.003, 0.005, 1.0)
+ground_horizon_color = Color(0.005, 0.008, 0.012, 1.0)
+sun_angle_max = 30.0
+sun_curve = 0.15
+
+[sub_resource type="Sky" id="sky"]
+sky_material = SubResource("sky_mat")
+
+[sub_resource type="Environment" id="env"]
+background_mode = 2
+sky = SubResource("sky")
+ambient_light_source = 3
+ambient_light_color = Color(0.07, 0.10, 0.13, 1.0)
+ambient_light_energy = 0.18
+tonemap_mode = 3
+tonemap_exposure = 1.1
+glow_enabled = true
+glow_intensity = 0.7
+glow_strength = 1.25
+glow_bloom = 0.25
+glow_blend_mode = 1
+glow_hdr_threshold = 0.95
+fog_enabled = true
+fog_light_color = Color(0.04, 0.07, 0.10, 1.0)
+fog_light_energy = 0.8
+fog_density = 0.025
+fog_aerial_perspective = 0.35
+volumetric_fog_enabled = true
+volumetric_fog_density = 0.018
+volumetric_fog_albedo = Color(0.05, 0.09, 0.12, 1.0)
+volumetric_fog_emission = Color(0.0, 0.0, 0.0, 1.0)
+ssao_enabled = true
+ssao_intensity = 1.4
+ssao_radius = 0.6
+ssao_detail = 1.0
+ssil_enabled = false
+adjustment_enabled = true
+adjustment_saturation = 1.18
+adjustment_contrast = 1.08
+
+[sub_resource type="CapsuleMesh" id="crew_mesh"]
+radius = 0.30
+height = 1.25
+
+[sub_resource type="StandardMaterial3D" id="crew_mat"]
+albedo_color = Color(0.07, 0.08, 0.10, 1.0)
+emission_enabled = false
+roughness = 0.55
+metallic = 0.25
+
+[sub_resource type="SphereMesh" id="helmet_mesh"]
+radius = 0.22
+height = 0.42
+radial_segments = 18
+rings = 10
+
+[sub_resource type="StandardMaterial3D" id="helmet_mat"]
+albedo_color = Color(0.05, 0.06, 0.08, 1.0)
+emission_enabled = false
+roughness = 0.10
+metallic = 0.85
+
+[sub_resource type="SphereMesh" id="visor_mesh"]
+radius = 0.19
+height = 0.30
+radial_segments = 20
+rings = 10
+
+[sub_resource type="StandardMaterial3D" id="visor_mat"]
+albedo_color = Color(0.02, 0.04, 0.06, 1.0)
+emission_enabled = true
+emission = Color(0.30, 0.85, 1.0, 1.0)
+emission_energy_multiplier = 0.18
+roughness = 0.10
+metallic = 0.80
+
+[sub_resource type="BoxMesh" id="backpack_mesh"]
+size = Vector3(0.46, 0.50, 0.26)
+
+[sub_resource type="StandardMaterial3D" id="backpack_mat"]
+albedo_color = Color(0.05, 0.07, 0.09, 1.0)
+emission_enabled = false
+roughness = 0.55
+metallic = 0.45
+
+[sub_resource type="CylinderMesh" id="status_led_mesh"]
+top_radius = 0.12
+bottom_radius = 0.12
+height = 0.06
+rings = 1
+radial_segments = 18
+
+[sub_resource type="StandardMaterial3D" id="status_led_mat"]
+albedo_color = Color(0.04, 0.18, 0.06, 1.0)
+emission_enabled = true
+emission = Color(0.0, 1.0, 0.0, 1.0)
+emission_energy_multiplier = 4.0
+roughness = 0.10
+
+[sub_resource type="BoxMesh" id="shoulder_mesh"]
+size = Vector3(0.12, 0.16, 0.10)
+
+[sub_resource type="StandardMaterial3D" id="shoulder_mat"]
+albedo_color = Color(0.06, 0.07, 0.09, 1.0)
+roughness = 0.55
+metallic = 0.40
+
+[node name="Combat" type="Node3D"]
+script = ExtResource("1_combat")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("env")
+
+[node name="SunFill" type="DirectionalLight3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, -0.087, 0.996, 0, -0.996, -0.087, 0, 8, 0)
+light_color = Color(0.55, 0.65, 0.85, 1.0)
+light_energy = 0.18
+shadow_enabled = false
+
+[node name="Camera" type="Camera3D" parent="."]
+fov = 50.0
+near = 0.1
+far = 80.0
+
+[node name="Ship" type="Node3D" parent="."]
+script = ExtResource("2_ship")
+
+[node name="Crew" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5, 0.65, -2.5)
+
+[node name="Body" type="MeshInstance3D" parent="Crew"]
+mesh = SubResource("crew_mesh")
+material_override = SubResource("crew_mat")
+
+[node name="LeftShoulder" type="MeshInstance3D" parent="Crew"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.30, 0.32, 0.04)
+mesh = SubResource("shoulder_mesh")
+material_override = SubResource("shoulder_mat")
+
+[node name="RightShoulder" type="MeshInstance3D" parent="Crew"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.30, 0.32, 0.04)
+mesh = SubResource("shoulder_mesh")
+material_override = SubResource("shoulder_mat")
+
+[node name="Backpack" type="MeshInstance3D" parent="Crew"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.18, 0.20)
+mesh = SubResource("backpack_mesh")
+material_override = SubResource("backpack_mat")
+
+[node name="BackpackLED" type="MeshInstance3D" parent="Crew"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.48, 0.20)
+mesh = SubResource("status_led_mesh")
+material_override = SubResource("status_led_mat")
+
+[node name="Helmet" type="MeshInstance3D" parent="Crew"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.62, 0)
+mesh = SubResource("helmet_mesh")
+material_override = SubResource("helmet_mat")
+
+[node name="Visor" type="MeshInstance3D" parent="Crew"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.62, -0.10)
+mesh = SubResource("visor_mesh")
+material_override = SubResource("visor_mat")
+
+
+[node name="UI" type="CanvasLayer" parent="."]
+
+[node name="HelpLabel" type="Label" parent="UI"]
+offset_left = 16.0
+offset_top = 12.0
+offset_right = 700.0
+offset_bottom = 36.0
+theme_override_colors/font_color = Color(0.45, 0.55, 0.58, 1.0)
+theme_override_font_sizes/font_size = 13
+text = "Click a room to move the crew.  [I] interior lights  [E] exterior lights  [SPACE] pause + quick menu"
+
+[node name="BottomPanel" type="Control" parent="UI"]
+script = ExtResource("3_panel")
