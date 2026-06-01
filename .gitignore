@@ -36,6 +36,16 @@ __pycache__/
 *.pyc
 *.pyo
 
+# Local secrets (API keys etc — never commit)
+.env
+.env.local
+secrets/
+
+# Raw FootageCrate / ProductionCrate source assets — their license forbids
+# redistribution. Only the processed sprite-sheet derivatives baked into
+# art/textures/vfx/ are kept.
+audio/leak_hiss_raw.wav
+
 # OS / IDE
 .DS_Store
 Thumbs.db

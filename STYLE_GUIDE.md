@@ -46,8 +46,28 @@ Linear color values. Each band is a range — pick within it for variation.
 | `amber_hot`  | #d8a040 – #f0c060    | Engine glow inner, hot accents         |
 | `cyan_cool`  | #2a8aa8 – #50a8c8    | Sensor screens, status, console glow   |
 | `green_med`  | #50a890 – #80c4b0    | Medbay, vital monitors, biological     |
-| `red_warn`   | #d02020 – #ff3838    | Alarms, breaches, port nav, danger     |
+| `red_warn`   | #d02020 – #ff3838    | **RESERVED** — alarms, hull breach, low HP, intruder cue. **Never a passive accent.** |
 | `green_nav`  | #20c850 – #50e870    | Starboard nav, all-clear, ready        |
+| `green_sick` | #4a9050 – #6cc070    | **RESERVED** — cosmic wrongness: AI corruption, anomaly contamination, post-broken-tier HUD lies, dead-crew telemetry. Sickly, fluorescent-tinted. |
+
+### Color reservation discipline (read this before adding ANY new accent)
+
+The doc's horror requires that **red** and **green_sick** are *information*,
+not decoration. Every time a passive (non-event) surface uses red, the
+budget for "this is actually bad" erodes. Hard rules:
+
+- **`red_warn` may only render when a threat-state is true.** A room
+  accent, prop emissive, or HUD frame that is "always red" is forbidden.
+  This includes weapons / workshop rooms — pick `amber_hot` or
+  `rust_med` instead. The single allowed exception is **diegetic nav
+  beacons** (port = red, starboard = green_nav).
+- **`green_sick` may only render when sanity ≤ ~50% OR a cosmic
+  encounter is active.** Players must read this color as "something is
+  wrong with my perception or the world." If green_sick appears in
+  baseline UI, players will not later perceive it as wrongness.
+- **`green_nav` and `green_med` stay reassuring.** Don't tint them
+  toward `green_sick` to indicate corruption — that's `green_sick`'s
+  job.
 
 ### Salvage / weathering
 | Token        | Hex range            | Use                                    |
@@ -309,7 +329,85 @@ they share one source of styling truth.
 
 ---
 
-## 11. Inspirations to revisit
+## 11. Sanity-driven visual states
+
+The HUD lies and the dude cracks. The whole screen must shift with sanity
+so HUD distortion reads as *internal collapse*, not a UI bug. Visual
+states layer on top of normal rendering via post-process, vignette, and
+HUD modulation — nothing in the world geometry itself changes.
+
+| Tier         | Saturation | Vignette | Chromatic aberration | HUD jitter             | green_sick presence |
+|--------------|-----------|---------|----------------------|------------------------|--------------------|
+| 80–100% clean| 1.00      | mild    | none                 | none                   | none               |
+| 50–80% worn  | 0.95      | mild+   | 0.5px on edges       | sub-pixel digit flicker| none               |
+| 25–50% crack | 0.85      | tight   | 1.5px on edges       | digits cycle occasionally; HUD frame edges shimmer | rare flashes — corner of vision only |
+| 0–25% broken | 0.70      | heavy   | 3.0px on edges + occasional 1-frame full-screen tear | digits actively wrong; readouts contradict each other | persistent at edges; AI / corrupted readouts tint sick |
+
+### Two-pressure tint
+Sanity is two pressures — render accordingly. Layered tints applied as
+gentle color-grade adjustments (saturation already drops per tier above):
+
+- **Body sanity dropping** (corpses nearby, decomposition): warm reds
+  bleed into the shadow ramp. Cinema-grade `rust_dark`/`rust_med`
+  underbed in dark areas.
+- **Isolation sanity dropping** (long time alone): cool blues drain
+  warmth from non-essential lights. Fog density creeps up. The world
+  feels farther away.
+
+### HUD-lies baseline twitch
+Even at 100% sanity, give HUD readouts a subtle pre-baseline twitch
+(sub-pixel font shimmer, occasional comma drift). Players adapt to it.
+Later "lies" then amplify a baseline players trust, instead of starting
+from a perfect-clean state where any drift reads as a glitch.
+
+### Lights flicker tied to sanity (not just power)
+Power-strain flicker stays. Add a *second* flicker source driven by
+sanity tier — at cracking+ tiers, room lights flicker MORE OFTEN than
+power alone would warrant. The player will blame the ship; it's the
+perception. This is the audio-tinnitus's visual sibling.
+
+---
+
+## 12. Voice / subtitle treatment
+
+Voice lines are *the* atmosphere channel (see `GAME_DESIGN.md` §Sanity).
+They must read distinctly from system logs.
+
+### Subtitle bracket (bottom-center)
+
+| Property              | Value                                  |
+|-----------------------|----------------------------------------|
+| Position              | Bottom-center, ~10–14% above bottom HUD strip |
+| Width                 | ~60% of screen, centered, single line breaks to wrap |
+| Font                  | Same monospace family, **italic**      |
+| Size                  | 18–22pt (significantly larger than 12pt system log) |
+| Color                 | Warm cream `#f0e8c8` (#f0e8c8 ≈ rgb(240,232,200)) — distinct from amber accents |
+| Backdrop              | Subtle translucent black (alpha 0.15) with 1px top/bottom amber-warm rule lines — matches bracket aesthetic |
+| Animation             | Fade-in 0.18s, hold (line length × 0.4s + 4s min), fade-out 1.2s |
+| Polyphony             | Never overlapping. New triggers drop while one is on screen. |
+
+### Subtitle escalation by sanity tier
+The subtitle itself can drift with sanity:
+
+- **clean / worn**: clean italic, warm cream
+- **cracking**: occasional letter-spacing variance (1-2px jitter on first
+  word), italic angle slightly steeper
+- **broken**: text occasionally renders with a 1–2px chromatic split
+  (red ghost left, cyan ghost right) — *the typed thought itself is
+  unstable*. Use sparingly (~10% of broken lines) so it stays unsettling
+  rather than gimmicky.
+
+### Anti-patterns
+- Voice subtitles in the system-log column. Visually equates a "Hello?"
+  whisper with "Hull hit (47 total)" — kills the horror.
+- Permanent backdrop boxes around subtitles. The dim, half-readable
+  quality is part of the dread.
+- Subtitles that linger forever or stack — voice lines should land,
+  hang, fade. One thought at a time.
+
+---
+
+## 13. Inspirations to revisit
 
 When stuck, look at:
 

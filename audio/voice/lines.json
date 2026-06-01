@@ -1,0 +1,220 @@
+{
+  "comment": "DRIFT internal-monologue voice lines. tts_backend chooses generator. For 'elevenlabs', the text field embeds Eleven v3 audio tags inline. Tier = sanity range: clean (80-100), worn (50-80), cracking (25-50), broken (0-25). Trigger = event: door_open, gun_fire, hull_hit, unprompted, found_body, intruder_audio, low_health, breach, ash_interact, ai_speaks, repair_complete. Fear scales with tier: WORN uneasy → CRACKING jumpy/scared → BROKEN terrified + meltdown yelling (ALL CAPS in text triggers v3 volume).",
+  "tts_backend": "elevenlabs",
+
+  "elevenlabs": {
+    "voice_id": "TV9a0iVbfcYr9HonUTGC",
+    "voice_name": "Garret",
+    "model_id": "eleven_v3",
+    "voice_settings_default": {
+      "stability": 0.40,
+      "similarity_boost": 0.75,
+      "style": 0.30,
+      "use_speaker_boost": true
+    }
+  },
+
+  "edge": {
+    "voice_default": "en-US-GuyNeural",
+    "voice_rate_default": "-20%",
+    "voice_pitch_default": "-12Hz",
+    "voice_volume_default": "-30%"
+  },
+
+  "lines": [
+
+    { "id": "clean_clear_01",       "tier": "clean", "trigger": "door_open",       "text": "Clear." },
+    { "id": "clean_moving_on_01",   "tier": "clean", "trigger": "door_open",       "text": "Moving on." },
+    { "id": "clean_sealed_01",      "tier": "clean", "trigger": "breach",          "text": "Sealed." },
+    { "id": "clean_holding_01",     "tier": "clean", "trigger": "repair_complete", "text": "Holding." },
+    { "id": "clean_tagged_01",      "tier": "clean", "trigger": "low_health",      "text": "Tagged. Moving." },
+    { "id": "clean_log_01",         "tier": "clean", "trigger": "unprompted",      "text": "Day four. Course steady." },
+    { "id": "clean_log_02",         "tier": "clean", "trigger": "unprompted",      "text": "Power's holding. For now." },
+    { "id": "clean_ash_01",         "tier": "clean", "trigger": "ash_interact",    "text": "Rest easy." },
+
+    { "id": "worn_what_was_that_01","tier": "worn", "trigger": "door_open",  "text": "[tired] What... was that?" },
+    { "id": "worn_hello_01",        "tier": "worn", "trigger": "door_open",  "text": "[whispers] ...Hello?" },
+    { "id": "worn_anyone_01",       "tier": "worn", "trigger": "door_open",  "text": "[tired] Anyone there?" },
+    { "id": "worn_wait_01",         "tier": "worn", "trigger": "door_open",  "text": "[nervous] Wait." },
+    { "id": "worn_just_me_01",      "tier": "worn", "trigger": "door_open",  "text": "[tired][pauses] ...Just me." },
+    { "id": "worn_did_i_01",        "tier": "worn", "trigger": "door_open",  "text": "[tired] Did I do that?" },
+    { "id": "worn_hmm_01",          "tier": "worn", "trigger": "door_open",  "text": "[uneasy] Hmm." },
+    { "id": "worn_quiet_again_01",  "tier": "worn", "trigger": "door_open",  "text": "[tired] Quiet again." },
+
+    { "id": "worn_unp_settling_01", "tier": "worn", "trigger": "unprompted", "text": "[tired] Just the ship settling." },
+    { "id": "worn_unp_quiet_01",    "tier": "worn", "trigger": "unprompted", "text": "[tired] Too quiet in here." },
+    { "id": "worn_unp_howlong_01",  "tier": "worn", "trigger": "unprompted", "text": "[tired] How long has it been?" },
+    { "id": "worn_unp_threedays_01","tier": "worn", "trigger": "unprompted", "text": "[tired] Three days out. Or four." },
+    { "id": "worn_unp_imfine_01",   "tier": "worn", "trigger": "unprompted", "text": "[tired] I'm fine. I'm fine." },
+    { "id": "worn_unp_sleep_01",    "tier": "worn", "trigger": "unprompted", "text": "[tired] Should sleep. Eventually." },
+    { "id": "worn_unp_log_01",      "tier": "worn", "trigger": "unprompted", "text": "[tired] Logging this one." },
+    { "id": "worn_unp_eyes_01",     "tier": "worn", "trigger": "unprompted", "text": "[uneasy] Eyes open." },
+    { "id": "worn_unp_damnit_01",   "tier": "worn", "trigger": "unprompted", "text": "[tired] Damn it." },
+    { "id": "worn_unp_minute_01",   "tier": "worn", "trigger": "unprompted", "text": "[tired] Just need a minute." },
+    { "id": "worn_unp_dontthink_01","tier": "worn", "trigger": "unprompted", "text": "[uneasy] Don't think about it." },
+    { "id": "worn_unp_coffee_01",   "tier": "worn", "trigger": "unprompted", "text": "[tired] Coffee was a bad idea." },
+
+    { "id": "worn_fire_easy_01",    "tier": "worn", "trigger": "gun_fire",   "text": "[tired] Easy." },
+    { "id": "worn_fire_down_01",    "tier": "worn", "trigger": "gun_fire",   "text": "[tired] Down." },
+    { "id": "worn_hull_easy_01",    "tier": "worn", "trigger": "hull_hit",   "text": "[tired] Easy. [pauses] Easy." },
+    { "id": "worn_hull_watch_01",   "tier": "worn", "trigger": "hull_hit",   "text": "[tired] Watch it." },
+    { "id": "worn_hull_damn_01",    "tier": "worn", "trigger": "hull_hit",   "text": "[tired] Damn it." },
+    { "id": "worn_hull_myship_01",  "tier": "worn", "trigger": "hull_hit",   "text": "[tired] ...My ship." },
+
+    { "id": "worn_body_christ_01",  "tier": "worn", "trigger": "found_body", "text": "[sigh] Christ." },
+    { "id": "worn_body_sorry_01",   "tier": "worn", "trigger": "found_body", "text": "[tired] I'm sorry." },
+    { "id": "worn_body_who_01",     "tier": "worn", "trigger": "found_body", "text": "[tired] Who were you." },
+    { "id": "worn_body_cold_01",    "tier": "worn", "trigger": "found_body", "text": "[whispers] Cold." },
+    { "id": "worn_body_back_01",    "tier": "worn", "trigger": "found_body", "text": "[tired] I'll come back for you." },
+
+    { "id": "worn_intr_hear_01",    "tier": "worn", "trigger": "intruder_audio", "text": "[uneasy] Did you hear that?" },
+    { "id": "worn_intr_where_01",   "tier": "worn", "trigger": "intruder_audio", "text": "[nervous] Where..." },
+    { "id": "worn_intr_show_01",    "tier": "worn", "trigger": "intruder_audio", "text": "[nervous] Show yourself." },
+
+    { "id": "worn_low_tag_01",      "tier": "worn", "trigger": "low_health", "text": "[tired] Tag it." },
+    { "id": "worn_low_bleed_01",    "tier": "worn", "trigger": "low_health", "text": "[tired] Bleeding." },
+    { "id": "worn_low_scratch_01",  "tier": "worn", "trigger": "low_health", "text": "[tired] Just a scratch." },
+    { "id": "worn_low_patched_01",  "tier": "worn", "trigger": "low_health", "text": "[tired] Patched." },
+
+    { "id": "worn_breach_seal_01",  "tier": "worn", "trigger": "breach",     "text": "[tired] Sealing." },
+    { "id": "worn_breach_drop_01",  "tier": "worn", "trigger": "breach",     "text": "[nervous] Pressure drop." },
+    { "id": "worn_breach_where_01", "tier": "worn", "trigger": "breach",     "text": "[nervous] Where's the leak." },
+
+    { "id": "worn_ash_sorry_01",    "tier": "worn", "trigger": "ash_interact","text": "[tired] Sorry, man." },
+    { "id": "worn_ash_wish_01",     "tier": "worn", "trigger": "ash_interact","text": "[tired] Wish you'd say something." },
+    { "id": "worn_ash_youd_01",     "tier": "worn", "trigger": "ash_interact","text": "[tired] You'd know what to do." },
+    { "id": "worn_ash_cold_01",     "tier": "worn", "trigger": "ash_interact","text": "[whispers] Still cold." },
+
+    { "id": "worn_ai_yeah_01",      "tier": "worn", "trigger": "ai_speaks",  "text": "[tired] Yeah?" },
+    { "id": "worn_ai_copy_01",      "tier": "worn", "trigger": "ai_speaks",  "text": "[tired] ...Copy." },
+
+    { "id": "worn_rep_holding_01",  "tier": "worn", "trigger": "repair_complete","text": "[tired] Holding." },
+    { "id": "worn_rep_fornow_01",   "tier": "worn", "trigger": "repair_complete","text": "[tired] For now." },
+
+    { "id": "crack_door_seeing_01", "tier": "cracking", "trigger": "door_open",  "text": "[nervous] Am I seeing things?" },
+    { "id": "crack_door_didyou_01", "tier": "cracking", "trigger": "door_open",  "text": "[whispers] Did you see that? [pauses] Yeah. Me neither." },
+    { "id": "crack_door_stayback_01","tier":"cracking", "trigger": "door_open",  "text": "[scared] Stay back." },
+    { "id": "crack_door_dont_01",   "tier": "cracking", "trigger": "door_open",  "text": "[nervous] Don't do that again." },
+    { "id": "crack_door_footstep_01","tier":"cracking", "trigger": "door_open",  "text": "[scared whisper] Was that... a footstep?" },
+    { "id": "crack_door_hello_01",  "tier": "cracking", "trigger": "door_open",  "text": "[scared] Hello?" },
+    { "id": "crack_door_show_01",   "tier": "cracking", "trigger": "door_open",  "text": "[breathless] Show yourself." },
+    { "id": "crack_door_justme_01", "tier": "cracking", "trigger": "door_open",  "text": "[nervous] It's just me. It's just me." },
+    { "id": "crack_door_closed_01", "tier": "cracking", "trigger": "door_open",  "text": "[nervous] I closed that." },
+    { "id": "crack_door_swear_01",  "tier": "cracking", "trigger": "door_open",  "text": "[scared] I swear I closed that." },
+
+    { "id": "crack_unp_grip_01",    "tier": "cracking", "trigger": "unprompted", "text": "[sigh] Get a grip." },
+    { "id": "crack_unp_alone_01",   "tier": "cracking", "trigger": "unprompted", "text": "[nervous] I'm alone. I'm fine. I'm alone. [pauses] I'm fine." },
+    { "id": "crack_unp_lucky_01",   "tier": "cracking", "trigger": "unprompted", "text": "[nervous] You're lucky, you know." },
+    { "id": "crack_unp_luxury_01",  "tier": "cracking", "trigger": "unprompted", "text": "[tired] Sleep is a luxury." },
+    { "id": "crack_unp_bleed_01",   "tier": "cracking", "trigger": "unprompted", "text": "[tired] Days bleed together." },
+    { "id": "crack_unp_fixit_01",   "tier": "cracking", "trigger": "unprompted", "text": "[stammers] I- I can fix this." },
+    { "id": "crack_unp_job_01",     "tier": "cracking", "trigger": "unprompted", "text": "[tired] It's just a job." },
+    { "id": "crack_unp_eyes_01",    "tier": "cracking", "trigger": "unprompted", "text": "[nervous] Eyes open." },
+    { "id": "crack_unp_dontlook_01","tier": "cracking", "trigger": "unprompted", "text": "[scared whisper] Don't look behind you." },
+    { "id": "crack_unp_hearing_01", "tier": "cracking", "trigger": "unprompted", "text": "[nervous] I'm hearing things." },
+    { "id": "crack_unp_noone_01",   "tier": "cracking", "trigger": "unprompted", "text": "[stammers] There's no one here." },
+    { "id": "crack_unp_talking_01", "tier": "cracking", "trigger": "unprompted", "text": "[tired] Talking to myself again." },
+    { "id": "crack_unp_howto_01",   "tier": "cracking", "trigger": "unprompted", "text": "[sigh] How did it come to this." },
+
+    { "id": "crack_fire_stop_01",   "tier": "cracking", "trigger": "gun_fire",   "text": "[whispers] Stop. Stop. Stop." },
+    { "id": "crack_fire_wait_01",   "tier": "cracking", "trigger": "gun_fire",   "text": "[scared] ...Wait. Was that?" },
+    { "id": "crack_fire_move_01",   "tier": "cracking", "trigger": "gun_fire",   "text": "[breathless] Just keep moving." },
+
+    { "id": "crack_hull_watch_01",  "tier": "cracking", "trigger": "hull_hit",   "text": "[nervous] Watch what you're doing." },
+    { "id": "crack_hull_wreck_01",  "tier": "cracking", "trigger": "hull_hit",   "text": "[tired] I'm wrecking my own ship." },
+    { "id": "crack_hull_easy_01",   "tier": "cracking", "trigger": "hull_hit",   "text": "[scared] Easy. Easy. Easy." },
+    { "id": "crack_hull_damn_01",   "tier": "cracking", "trigger": "hull_hit",   "text": "[stammers] Damn it. Damn it." },
+
+    { "id": "crack_body_why_01",    "tier": "cracking", "trigger": "found_body", "text": "[scared whisper] ...Why are you here?" },
+    { "id": "crack_body_same_01",   "tier": "cracking", "trigger": "found_body", "text": "[tired] Same as the others." },
+    { "id": "crack_body_knew_01",   "tier": "cracking", "trigger": "found_body", "text": "[sad] I knew them." },
+    { "id": "crack_body_recog_01",  "tier": "cracking", "trigger": "found_body", "text": "[whispers] Recognize the watch." },
+    { "id": "crack_body_cold_01",   "tier": "cracking", "trigger": "found_body", "text": "[whispers] Cold. Always cold." },
+    { "id": "crack_body_bury_01",   "tier": "cracking", "trigger": "found_body", "text": "[resigned] Should bury you. Can't." },
+
+    { "id": "crack_intr_inhere_01", "tier": "cracking", "trigger": "intruder_audio", "text": "[scared whisper] Something's in here." },
+    { "id": "crack_intr_heard_01",  "tier": "cracking", "trigger": "intruder_audio", "text": "[breathless] Heard you." },
+    { "id": "crack_intr_where_01",  "tier": "cracking", "trigger": "intruder_audio", "text": "[scared] Where are you." },
+    { "id": "crack_intr_armed_01",  "tier": "cracking", "trigger": "intruder_audio", "text": "[stammers] I- I'm armed." },
+    { "id": "crack_intr_find_01",   "tier": "cracking", "trigger": "intruder_audio", "text": "[scared] Don't make me find you." },
+
+    { "id": "crack_low_bad_01",     "tier": "cracking", "trigger": "low_health", "text": "[stammers] Bad bleed." },
+    { "id": "crack_low_notgood_01", "tier": "cracking", "trigger": "low_health", "text": "[breathless] Not good. Not good." },
+    { "id": "crack_low_press_01",   "tier": "cracking", "trigger": "low_health", "text": "[scared] Pressure dressing. Now." },
+    { "id": "crack_low_pass_01",    "tier": "cracking", "trigger": "low_health", "text": "[gasps] Almost passed out." },
+    { "id": "crack_low_patch_01",   "tier": "cracking", "trigger": "low_health", "text": "[breathless] Patch it. Move." },
+
+    { "id": "crack_breach_drop_01", "tier": "cracking", "trigger": "breach",     "text": "[panicked] Pressure's dropping fast." },
+    { "id": "crack_breach_where_01","tier": "cracking", "trigger": "breach",     "text": "[scared] Where, where, where." },
+    { "id": "crack_breach_hyp_01",  "tier": "cracking", "trigger": "breach",     "text": "[breathless] Going to hypoxia." },
+    { "id": "crack_breach_hull_01", "tier": "cracking", "trigger": "breach",     "text": "[panicked] Hull breach!" },
+
+    { "id": "crack_ash_hey_01",     "tier": "cracking", "trigger": "ash_interact","text": "[tired] Hey, man." },
+    { "id": "crack_ash_useful_01",  "tier": "cracking", "trigger": "ash_interact","text": "[sigh] Wish you'd say something useful." },
+    { "id": "crack_ash_hate_01",    "tier": "cracking", "trigger": "ash_interact","text": "[tired] You'd hate this." },
+    { "id": "crack_ash_look_01",    "tier": "cracking", "trigger": "ash_interact","text": "[nervous] Don't look at me like that." },
+    { "id": "crack_ash_miss_01",    "tier": "cracking", "trigger": "ash_interact","text": "[sad] I miss you. You fucker." },
+
+    { "id": "crack_ai_copy_01",     "tier": "cracking", "trigger": "ai_speaks",  "text": "[tired] Copy." },
+    { "id": "crack_ai_sure_01",     "tier": "cracking", "trigger": "ai_speaks",  "text": "[nervous] ...Are you sure?" },
+
+    { "id": "broken_door_told_01",  "tier": "broken", "trigger": "door_open",  "text": "[stammers] I- I told you to stop opening that door." },
+    { "id": "broken_door_back_01",  "tier": "broken", "trigger": "door_open",  "text": "[whispers][hesitant] Oh. [pauses] You're back." },
+    { "id": "broken_door_dont_01",  "tier": "broken", "trigger": "door_open",  "text": "[scared whisper] Don't come in here." },
+    { "id": "broken_door_notsafe_01","tier":"broken", "trigger": "door_open",  "text": "[scared] It's not safe in here." },
+    { "id": "broken_door_hours_01", "tier": "broken", "trigger": "door_open",  "text": "[stammers] I closed that hours ago." },
+    { "id": "broken_door_WAIT_01",  "tier": "broken", "trigger": "door_open",  "text": "[panicked] Wait. WAIT!" },
+    { "id": "broken_door_third_01", "tier": "broken", "trigger": "door_open",  "text": "[whispers] ...That's the third time." },
+    { "id": "broken_door_itself_01","tier": "broken", "trigger": "door_open",  "text": "[breathless] It opened by itself." },
+    { "id": "broken_door_WHOSTHERE_01","tier":"broken","trigger":"door_open",  "text": "[YELLING] WHO'S THERE!" },
+
+    { "id": "broken_unp_haveto_01", "tier": "broken", "trigger": "unprompted", "text": "[resigned] I have to. [whispers] I have to open it." },
+    { "id": "broken_unp_name_01",   "tier": "broken", "trigger": "unprompted", "text": "[whispers, terrified] It said my name." },
+    { "id": "broken_unp_hear_01",   "tier": "broken", "trigger": "unprompted", "text": "[stammers] Did you hear that? [pauses] Of course you did." },
+    { "id": "broken_unp_notalone_01","tier": "broken", "trigger": "unprompted", "text": "[scared whisper] I'm not alone." },
+    { "id": "broken_unp_threecrew_01","tier":"broken", "trigger": "unprompted", "text": "[hesitant] Three crew. There were three crew. [pauses] Wait. Were there?" },
+    { "id": "broken_unp_losing_01", "tier": "broken", "trigger": "unprompted", "text": "[tired] I keep losing things." },
+    { "id": "broken_unp_sorry_01",  "tier": "broken", "trigger": "unprompted", "text": "[whispers] I'm sorry. I'm sorry. I'm sorry." },
+    { "id": "broken_unp_notsupposed_01","tier":"broken","trigger":"unprompted","text": "[breathless] It wasn't supposed to be like this." },
+    { "id": "broken_unp_knowsaw_01","tier": "broken", "trigger": "unprompted", "text": "[stammers] I know what I saw." },
+    { "id": "broken_unp_problem_01","tier": "broken", "trigger": "unprompted", "text": "[resigned] Maybe I'm the problem." },
+    { "id": "broken_unp_notreal_01","tier": "broken", "trigger": "unprompted", "text": "[whispers] Maybe this isn't real." },
+    { "id": "broken_unp_LEAVE_01",  "tier": "broken", "trigger": "unprompted", "text": "[YELLING] LEAVE ME ALONE!" },
+
+    { "id": "broken_fire_count_01", "tier": "broken", "trigger": "gun_fire",   "text": "[whispers] It doesn't count if I don't see them." },
+    { "id": "broken_fire_metal_01", "tier": "broken", "trigger": "gun_fire",   "text": "[tired] Just bullets. Just metal." },
+    { "id": "broken_fire_STOP_01",  "tier": "broken", "trigger": "gun_fire",   "text": "[YELLING] STOP! STOP! STOP!" },
+
+    { "id": "broken_hull_sorry_01", "tier": "broken", "trigger": "hull_hit",   "text": "[whispers] Sorry, ship." },
+    { "id": "broken_hull_crying_01","tier": "broken", "trigger": "hull_hit",   "text": "[scared whisper] The ship is crying." },
+    { "id": "broken_hull_leak_01",  "tier": "broken", "trigger": "hull_hit",   "text": "[breathless] I can hear it leaking." },
+
+    { "id": "broken_body_again_01", "tier": "broken", "trigger": "found_body", "text": "[tired] Hey. You again." },
+    { "id": "broken_body_talked_01","tier": "broken", "trigger": "found_body", "text": "[whispers] We've talked about this." },
+    { "id": "broken_body_still_01", "tier": "broken", "trigger": "found_body", "text": "[scared] You're still here." },
+    { "id": "broken_body_stopdying_01","tier":"broken","trigger":"found_body", "text": "[stammers] I- I told you to stop dying." },
+    { "id": "broken_body_others_01","tier": "broken", "trigger": "found_body", "text": "[hesitant] Where did the others go?" },
+    { "id": "broken_body_wait_01",  "tier": "broken", "trigger": "found_body", "text": "[stammers] Wait. ...Wait." },
+    { "id": "broken_body_standing_01","tier":"broken","trigger":"found_body", "text": "[scared whisper] You were just here. You were just standing here." },
+
+    { "id": "broken_intr_found_01", "tier": "broken", "trigger": "intruder_audio", "text": "[whispers] It found me." },
+    { "id": "broken_intr_hello_01", "tier": "broken", "trigger": "intruder_audio", "text": "[hesitant] Hello, friend." },
+    { "id": "broken_intr_knew_01",  "tier": "broken", "trigger": "intruder_audio", "text": "[resigned] I knew you'd come." },
+    { "id": "broken_intr_dontgo_01","tier": "broken", "trigger": "intruder_audio", "text": "[scared whisper] Don't go." },
+    { "id": "broken_intr_GETAWAY_01","tier":"broken", "trigger": "intruder_audio", "text": "[YELLING] GET AWAY FROM ME!" },
+
+    { "id": "broken_low_hurt_01",   "tier": "broken", "trigger": "low_health", "text": "[tired] Doesn't even hurt." },
+    { "id": "broken_low_heat_01",   "tier": "broken", "trigger": "low_health", "text": "[whispers] Just the heat." },
+    { "id": "broken_low_FUCK_01",   "tier": "broken", "trigger": "low_health", "text": "[YELLING] FUCK!" },
+
+    { "id": "broken_breach_letit_01","tier": "broken", "trigger": "breach",    "text": "[resigned] Let it leak." },
+    { "id": "broken_breach_outthere_01","tier":"broken","trigger":"breach",   "text": "[whispers] I'd rather be out there." },
+    { "id": "broken_breach_FIXIT_01","tier":"broken", "trigger": "breach",    "text": "[YELLING] FIX IT! FIX IT!" },
+
+    { "id": "broken_ash_back_01",   "tier": "broken", "trigger": "ash_interact","text": "[whispers] Hey. You back?" },
+    { "id": "broken_ash_dreamed_01","tier": "broken", "trigger": "ash_interact","text": "[hesitant] I dreamed about you." },
+    { "id": "broken_ash_goodrun_01","tier": "broken", "trigger": "ash_interact","text": "[tired] We had a good run, didn't we?" },
+    { "id": "broken_ash_dontgo_01", "tier": "broken", "trigger": "ash_interact","text": "[scared whisper] Don't go yet." },
+    { "id": "broken_ash_stay_01",   "tier": "broken", "trigger": "ash_interact","text": "[whispers] ...Stay with me."  }
+  ]
+}

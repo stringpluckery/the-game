@@ -30,7 +30,7 @@ const DECKS := [
 			{
 				"id": "workshop", "system": "weapons",
 				"center": Vector3(2.5, 0, 2.5),
-				"accent": Color(0.80, 0.30, 0.30),
+				"accent": Color(0.78, 0.42, 0.18),
 			},
 		],
 		"doors": [
@@ -84,6 +84,8 @@ const DECKS := [
 ]
 
 # Position of the lift pad — shared between decks. Player must stand on
-# this tile (within ~1m) to switch decks.
+# this tile (within LIFT_RADIUS) to switch decks. The lift sits in a central
+# atrium where the four rooms' inner walls have been cut back by LIFT_ATRIUM_HALF.
 const LIFT_POS := Vector3(0, 0, 0)
 const LIFT_RADIUS := 1.2  # max distance from pad center to use the lift
+const LIFT_ATRIUM_HALF := 1.2  # half-extent of the open atrium around the lift

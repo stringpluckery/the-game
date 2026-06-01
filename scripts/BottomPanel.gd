@@ -1,54 +1,78 @@
 extends Control
-# HUD root — slim FTL-style strips, not big square frames.
+# Minimal-horror HUD root. Empty negative space everywhere; tiny etched
+# readouts in the corners; warning slot blooms red only on real peril; deck
+# name flashes on switch then vanishes. No bracket frames around vitals.
+# Crew HP is purely diegetic (backpack LED on the actor itself).
 #
-# Layout (per STYLE_GUIDE §10):
-#   ┌──────────── VITALS STRIP (top, full width, h=50) ────────────┐
-#   │ HULL [=========]  SHIELDS ●●●  SCRAP 42  FUEL 8  REACTOR 8/10 │
-#   ├──────────────────────────────────────────────────────────────┤
-#   │ CREW │                                                       │
-#   │ ●VEX │                  GAME WORLD                           │
-#   │ ●MIRA│                                                       │
-#   │ ─    │                                                       │
-#   ├──────────────────────────────────────────────────────────────┤
-#   │ PWR │ WEAPONS │  INT  EXT  │  CMD HINTS                      │
-#   └──────────────────────────────────────────────────────────────┘
-#
-# Quick menu is centered on pause.
+# Public API (kept stable so Combat.gd's existing wiring doesn't change):
+#   bind_ship(s), bind_combat(c), _refresh(), set_paused(p),
+#   _on_state_changed(state), flash_deck(name), show_warning(text, dur)
 
 const HudBracketClass = preload("res://scripts/HudBracket.gd")
 
-# Palette
+# --- Color discipline (matches STYLE_GUIDE.md §2) ---
+const COL_STENCIL   := Color(0.78, 0.55, 0.22, 0.62)   # dim phosphor amber — primary readout
+const COL_STENCIL_DIM := Color(0.62, 0.45, 0.20, 0.40) # even dimmer labels
+const COL_OK        := Color(0.55, 0.62, 0.50, 0.55)   # neutral when nominal
+const COL_STRAIN    := Color(0.85, 0.62, 0.18, 0.80)   # amber-hot at strain
+const COL_CRITICAL  := Color(0.98, 0.18, 0.16, 0.95)   # RESERVED red — peril only
+const COL_LOG_DIM   := Color(0.48, 0.55, 0.58, 0.70)
+const COL_MENU_BG   := Color(0.02, 0.03, 0.04, 0.65)
+
+# Quick menu still exists (real PowerManager toggles) but restyled.
 const COL_CYAN  := Color(0.40, 0.85, 1.0)
 const COL_AMBER := Color(0.95, 0.72, 0.30)
-const COL_GREEN := Color(0.45, 1.0, 0.55)
-const COL_RED   := Color(0.95, 0.40, 0.30)
 const COL_LABEL := Color(0.78, 0.88, 0.92)
 const COL_DIM   := Color(0.45, 0.55, 0.60)
 
 var ship: Node3D = null
 var combat: Node = null
 
-# Frame refs
-var f_vitals
-var f_crew
-var f_bottom
-var quick_menu_root
-
-# Widgets
-var power_meter: Control
-var power_label: Label
-var btn_interior: Button
-var btn_exterior: Button
-var hull_bar: Control
-var shields_label: Label
-var scrap_label: Label
-var fuel_label: Label
-var reactor_label: Label
-var deck_label: Label
-var weapon_slot_labels: Array = []
-var crew_rows: Array = []
+# Vitals readout (top-right)
+var v_hull: Label = null
+var v_pwr: Label = null
+var v_time: Label = null
+# Top-left ship mark
+var ship_mark: Label = null
+# Deck-change flash (center-low)
+var deck_flash: Label = null
+var _deck_flash_time_left: float = 0.0
+# Quick menu (pause)
+var quick_menu_root: Control = null
 var quick_buttons: Dictionary = {}
-var state_label: Label  # legacy
+
+# Menu music — plays when paused. Looped. Fades out on resume.
+var _menu_music_player: AudioStreamPlayer = null
+var _menu_music_tween: Tween = null
+const MENU_MUSIC_PEAK_DB := -8.0
+const MENU_MUSIC_FADE_S := 1.8   # generous trail-off; perceptual fade dominates the first ~60%
+
+# Ambient music — baseline in-game bed. Its volume_db is recomputed every
+# frame as AMBIENT_PEAK_DB + sum of three "duck" contributions:
+#   _gun_duck_db    — transient sidechain on gunfire (tweened)
+#   _leak_duck_db   — continuous, scales with perceived leak loudness
+#   _pause_duck_db  — fade-out on pause / fade-in on resume
+# This unifies what used to be three competing tweens on volume_db.
+var _ambient_music_player: AudioStreamPlayer = null
+var _gun_duck_tween: Tween = null
+var _pause_duck_tween: Tween = null
+var _gun_duck_db: float = 0.0
+var _leak_duck_db: float = 0.0
+var _leak_duck_target_db: float = 0.0
+var _pause_duck_db: float = 0.0
+const LEAK_DUCK_RESPONSE := 4.0   # how fast _leak_duck_db approaches target (per second)
+const LEAK_FULL_DUCK_DB := -22.0  # ambient drops this far at full leak intensity (was -36; too silencing)
+const AMBIENT_PEAK_DB := -4.0  # nudged down further per ear test
+const AMBIENT_FADE_IN_S := 0.8     # gentle return after unpause
+const AMBIENT_FADE_OUT_S := 0.15   # fast drop on pause so menu hit isn't muddied
+# Gunfire sidechain — each shot ducks ambient sharply, holds briefly, then
+# fades back in slowly. Re-armed by every shot.
+const AMBIENT_DUCK_DB := -36.0     # near-silent during fire
+const AMBIENT_DUCK_ATTACK_S := 0.2 # how fast the duck hits
+const AMBIENT_DUCK_HOLD_S := 2.0   # held low after a shot (per-shot re-arm)
+const AMBIENT_DUCK_RELEASE_S := 3.0 # slow recovery back to peak
+
+var _session_start_ms: int = 0
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -57,12 +81,16 @@ func _ready() -> void:
 	offset_left = 0; offset_top = 0; offset_right = 0; offset_bottom = 0
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	for c in get_children(): c.queue_free()
-	_build_vitals_strip()
-	_build_crew_column()
-	_build_bottom_strip()
+	_session_start_ms = Time.get_ticks_msec()
+	_build_vitals()
+	_build_ship_mark()
+	_build_deck_flash()
 	_build_quick_menu()
+	_build_menu_music()
+	_build_ambient_music()
 	PowerManager.demand_changed.connect(_refresh)
 	PowerManager.state_changed.connect(_on_state_changed)
+	set_process(true)
 
 func bind_ship(s: Node3D) -> void:
 	ship = s
@@ -70,16 +98,16 @@ func bind_ship(s: Node3D) -> void:
 
 func bind_combat(c: Node) -> void:
 	combat = c
-	_populate_crew_rows()
 	_refresh()
 
 # ---- Helpers ----
 
-func _mk_label(text: String, color: Color = COL_LABEL, size_px: int = 10) -> Label:
+func _mk_label(text: String, color: Color, size_px: int) -> Label:
 	var l := Label.new()
 	l.text = text
 	l.add_theme_color_override("font_color", color)
 	l.add_theme_font_size_override("font_size", size_px)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return l
 
 func _mk_button(text: String) -> Button:
@@ -93,309 +121,330 @@ func _mk_button(text: String) -> Button:
 	b.process_mode = Node.PROCESS_MODE_ALWAYS
 	return b
 
-func _mk_frame(title: String, accent: Color):
-	var f = HudBracketClass.new()
-	f.accent_color = accent
-	f.title_text = title
-	f.bracket_size = 14.0
-	f.title_band_height = 14.0
-	f.mouse_filter = Control.MOUSE_FILTER_PASS
-	f.add_theme_constant_override("margin_left", 10)
-	f.add_theme_constant_override("margin_right", 10)
-	f.add_theme_constant_override("margin_top", 18)
-	f.add_theme_constant_override("margin_bottom", 6)
-	return f
+# ---- Per-frame state ----
 
-# ---- 1. VITALS strip (top) ----
+func _process(delta: float) -> void:
+	# T+ elapsed time
+	if v_time:
+		var elapsed_ms: int = Time.get_ticks_msec() - _session_start_ms
+		var s: int = elapsed_ms / 1000
+		var hh: int = s / 3600
+		var mm: int = (s / 60) % 60
+		var ss: int = s % 60
+		v_time.text = "t+  %02d : %02d : %02d" % [hh, mm, ss]
+	# Smoothly approach the leak-duck target so the music response is
+	# continuous (proximity-based) rather than a binary switch.
+	_leak_duck_db = lerpf(_leak_duck_db, _leak_duck_target_db, delta * LEAK_DUCK_RESPONSE)
+	# Live ambient volume from the three duck contributions.
+	if _ambient_music_player:
+		_ambient_music_player.volume_db = AMBIENT_PEAK_DB \
+			+ _gun_duck_db + _leak_duck_db + _pause_duck_db
+	# Pulse live readouts every frame so hull damage from bullets shows
+	# immediately (PowerManager signals aren't enough — they only fire on
+	# subsystem toggles).
+	_update_hull()
+	_update_pwr()
+	# Deck flash fade
+	if _deck_flash_time_left > 0.0 and deck_flash:
+		_deck_flash_time_left -= delta
+		if _deck_flash_time_left <= 0.0:
+			deck_flash.text = ""
+			deck_flash.modulate.a = 0.0
+		else:
+			var t2: float = 2.0 - _deck_flash_time_left
+			var a2: float = 1.0
+			if t2 < 0.2:
+				a2 = t2 / 0.2
+			elif _deck_flash_time_left < 0.8:
+				a2 = _deck_flash_time_left / 0.8
+			deck_flash.modulate.a = clampf(a2, 0.0, 1.0)
 
-func _build_vitals_strip() -> void:
-	f_vitals = _mk_frame("VITALS", COL_CYAN)
-	f_vitals.anchor_left = 0; f_vitals.anchor_right = 1
-	f_vitals.anchor_top = 0; f_vitals.anchor_bottom = 0
-	f_vitals.offset_left = 12; f_vitals.offset_right = -12
-	f_vitals.offset_top = 8; f_vitals.offset_bottom = 60
-	add_child(f_vitals)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 18)
-	row.alignment = BoxContainer.ALIGNMENT_BEGIN
-	f_vitals.add_child(row)
-	# HULL section
-	var hull_box := HBoxContainer.new()
-	hull_box.add_theme_constant_override("separation", 6)
-	row.add_child(hull_box)
-	hull_box.add_child(_mk_label("HULL", COL_AMBER, 10))
-	hull_bar = Control.new()
-	hull_bar.custom_minimum_size = Vector2(180, 14)
-	hull_bar.set_script(load("res://scripts/HudHpBar.gd"))
-	hull_bar.set_meta("hp", 1.0)
-	hull_box.add_child(hull_bar)
-	# SHIELDS section
-	row.add_child(_mk_label("│", COL_DIM, 14))
-	row.add_child(_mk_label("SHIELDS", COL_AMBER, 10))
-	shields_label = _mk_label("●●●", COL_CYAN, 14)
-	row.add_child(shields_label)
-	# Resources
-	row.add_child(_mk_label("│", COL_DIM, 14))
-	row.add_child(_mk_label("SCRAP", COL_AMBER, 10))
-	scrap_label = _mk_label("42", COL_LABEL, 13)
-	row.add_child(scrap_label)
-	row.add_child(_mk_label("FUEL", COL_AMBER, 10))
-	fuel_label = _mk_label("8", COL_LABEL, 13)
-	row.add_child(fuel_label)
-	row.add_child(_mk_label("REACTOR", COL_AMBER, 10))
-	reactor_label = _mk_label("10", COL_LABEL, 13)
-	row.add_child(reactor_label)
-	# Spacer + ship name + deck indicator (right-aligned)
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(spacer)
-	row.add_child(_mk_label("CRADLE-7", COL_DIM, 11))
-	row.add_child(_mk_label("│", COL_DIM, 14))
-	row.add_child(_mk_label("DECK", COL_AMBER, 10))
-	deck_label = _mk_label("—", COL_CYAN, 12)
-	row.add_child(deck_label)
-	row.add_child(_mk_label("[T]", COL_DIM, 9))
+# ---- 1. Vitals readout (top-right) ----
 
-# ---- 2. CREW column (left) ----
+func _build_vitals() -> void:
+	# Stacked at the top-right but each readout has a slightly different
+	# right-edge offset — reads as a hand-scribbled jury-rigged terminal
+	# rather than a perfectly aligned UI strip.
+	# Lowercase: a tired hauler doesn't shout labels in all-caps.
+	v_hull = _mk_label("hull  ██████████", COL_STENCIL, 12)
+	v_hull.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	v_hull.anchor_left = 1.0; v_hull.anchor_right = 1.0
+	v_hull.anchor_top = 0.0; v_hull.anchor_bottom = 0.0
+	v_hull.offset_left = -210; v_hull.offset_right = -16
+	v_hull.offset_top = 12; v_hull.offset_bottom = 30
+	add_child(v_hull)
 
-func _build_crew_column() -> void:
-	f_crew = _mk_frame("CREW", COL_GREEN)
-	f_crew.anchor_left = 0; f_crew.anchor_right = 0
-	f_crew.anchor_top = 0; f_crew.anchor_bottom = 0
-	f_crew.offset_left = 12; f_crew.offset_right = 184
-	f_crew.offset_top = 70; f_crew.offset_bottom = 240
-	add_child(f_crew)
-	var v := VBoxContainer.new()
-	v.name = "CrewRows"
-	v.add_theme_constant_override("separation", 4)
-	f_crew.add_child(v)
+	v_pwr = _mk_label("pwr   ——", COL_STENCIL, 12)
+	v_pwr.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	v_pwr.anchor_left = 1.0; v_pwr.anchor_right = 1.0
+	v_pwr.anchor_top = 0.0; v_pwr.anchor_bottom = 0.0
+	v_pwr.offset_left = -210; v_pwr.offset_right = -22  # 6px in from hull — asymmetric
+	v_pwr.offset_top = 30; v_pwr.offset_bottom = 48
+	add_child(v_pwr)
 
-func _populate_crew_rows() -> void:
-	if not f_crew: return
-	var v: Node = f_crew.get_node_or_null("CrewRows")
-	if v == null: return
-	for c in v.get_children(): c.queue_free()
-	crew_rows.clear()
-	var crews := [
-		{ "name": "VEX",  "role": "PILOT", "has_hp": true,  "room": "BRIDGE"  },
-		{ "name": null,   "role": "—",     "has_hp": false, "room": "—"       },
-		{ "name": null,   "role": "—",     "has_hp": false, "room": "—"       },
-		{ "name": null,   "role": "—",     "has_hp": false, "room": "—"       },
-	]
-	for cd in crews:
-		v.add_child(_make_crew_row(cd))
+	# Single faint amber rule below the vitals — only structural mark.
+	# Offset slightly off-center for asymmetry.
+	var rule := ColorRect.new()
+	rule.color = Color(0.78, 0.55, 0.22, 0.32)
+	rule.anchor_left = 1.0; rule.anchor_right = 1.0
+	rule.anchor_top = 0.0; rule.anchor_bottom = 0.0
+	rule.offset_left = -180; rule.offset_right = -18
+	rule.offset_top = 52; rule.offset_bottom = 53
+	add_child(rule)
 
-func _make_crew_row(cd: Dictionary) -> Control:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 4)
-	row.custom_minimum_size = Vector2(0, 20)
-	# Status dot
-	var dot := ColorRect.new()
-	dot.custom_minimum_size = Vector2(8, 8)
-	dot.color = COL_GREEN if cd["name"] else COL_DIM.darkened(0.5)
-	dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	row.add_child(dot)
-	# Name
-	var name_text: String = cd["name"] if cd["name"] else "—"
-	var name_lbl := _mk_label(name_text, COL_LABEL if cd["name"] else COL_DIM, 11)
-	name_lbl.custom_minimum_size = Vector2(42, 0)
-	row.add_child(name_lbl)
-	# HP bar
-	var bar: Control
-	if cd["has_hp"]:
-		bar = Control.new()
-		bar.custom_minimum_size = Vector2(48, 6)
-		bar.set_script(load("res://scripts/HudHpBar.gd"))
-		bar.set_meta("hp", 1.0)
-		bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	else:
-		bar = _mk_label("────", COL_DIM, 10)
-	row.add_child(bar)
-	# Room label
-	var room_lbl := _mk_label(cd["room"], COL_DIM, 9)
-	room_lbl.custom_minimum_size = Vector2(48, 0)
-	row.add_child(room_lbl)
-	if cd["has_hp"]:
-		crew_rows.append({ "name": cd["name"], "hp_bar": bar, "room_label": room_lbl })
-	return row
+	v_time = _mk_label("t+  00 : 00 : 00", COL_STENCIL_DIM, 10)
+	v_time.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	v_time.anchor_left = 1.0; v_time.anchor_right = 1.0
+	v_time.anchor_top = 0.0; v_time.anchor_bottom = 0.0
+	v_time.offset_left = -210; v_time.offset_right = -14  # back out further — asymmetric
+	v_time.offset_top = 58; v_time.offset_bottom = 76
+	add_child(v_time)
 
-# ---- 3. Bottom strip — POWER + WEAPONS + TOGGLES + HINTS ----
+# ---- 2. Ship mark (top-left) ----
 
-func _build_bottom_strip() -> void:
-	f_bottom = _mk_frame("CONTROL", COL_CYAN)
-	f_bottom.anchor_left = 0; f_bottom.anchor_right = 1
-	f_bottom.anchor_top = 1; f_bottom.anchor_bottom = 1
-	f_bottom.offset_left = 12; f_bottom.offset_right = -12
-	f_bottom.offset_top = -100; f_bottom.offset_bottom = -8
-	add_child(f_bottom)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 18)
-	f_bottom.add_child(row)
+func _build_ship_mark() -> void:
+	# Two lines, top-left. Dim. Reads as a designation stamp scratched
+	# into the corner of the screen.
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", -2)
+	box.anchor_left = 0.0; box.anchor_right = 0.0
+	box.anchor_top = 0.0; box.anchor_bottom = 0.0
+	box.offset_left = 16; box.offset_right = 200
+	box.offset_top = 12; box.offset_bottom = 60
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(box)
+	box.add_child(_mk_label("cradle-7", COL_STENCIL_DIM, 11))
+	ship_mark = _mk_label("—", COL_STENCIL_DIM, 10)
+	box.add_child(ship_mark)
 
-	# --- POWER section (left) ---
-	var pow_sec := HBoxContainer.new()
-	pow_sec.add_theme_constant_override("separation", 6)
-	row.add_child(pow_sec)
-	var mbox := VBoxContainer.new()
-	mbox.add_theme_constant_override("separation", 1)
-	pow_sec.add_child(mbox)
-	mbox.add_child(_mk_label("AVAIL", COL_AMBER, 9))
-	power_meter = Control.new()
-	power_meter.custom_minimum_size = Vector2(22, 56)
-	power_meter.set_script(load("res://scripts/PowerMeter.gd"))
-	mbox.add_child(power_meter)
-	var nbox := VBoxContainer.new()
-	nbox.add_theme_constant_override("separation", 1)
-	pow_sec.add_child(nbox)
-	nbox.add_child(_mk_label("POWER", COL_AMBER, 9))
-	power_label = _mk_label("0.0/0.0", COL_LABEL, 12)
-	nbox.add_child(power_label)
-	nbox.add_child(_mk_label("free", COL_DIM, 9))
+# Warning slot deliberately removed — a top-center "POWER CRITICAL" pop-up
+# would spoil events the player should *discover*. State degradation
+# instead surfaces through the world: lights flicker, sounds change, the
+# dude reacts via voice lines. Players check the readout themselves.
 
-	# --- WEAPONS section (middle) ---
-	row.add_child(_mk_label("│", COL_DIM, 30))
-	var wsec := VBoxContainer.new()
-	wsec.add_theme_constant_override("separation", 2)
-	row.add_child(wsec)
-	wsec.add_child(_mk_label("WEAPONS", COL_AMBER, 9))
-	var wrow := HBoxContainer.new()
-	wrow.add_theme_constant_override("separation", 4)
-	wsec.add_child(wrow)
-	weapon_slot_labels.clear()
-	for i in range(4):
-		var slot := _make_weapon_slot(i + 1)
-		wrow.add_child(slot)
+# ---- 3. Deck flash (center-low) ----
 
-	# --- TOGGLES section ---
-	row.add_child(_mk_label("│", COL_DIM, 30))
-	var tsec := VBoxContainer.new()
-	tsec.add_theme_constant_override("separation", 2)
-	row.add_child(tsec)
-	tsec.add_child(_mk_label("SYSTEMS", COL_AMBER, 9))
-	btn_interior = _mk_button("INT  [I]")
-	btn_interior.custom_minimum_size = Vector2(120, 18)
-	btn_interior.pressed.connect(_toggle_interior)
-	tsec.add_child(btn_interior)
-	btn_exterior = _mk_button("EXT  [E]")
-	btn_exterior.custom_minimum_size = Vector2(120, 18)
-	btn_exterior.pressed.connect(_toggle_exterior)
-	tsec.add_child(btn_exterior)
-	# Mobile-friendly DECK button (so T key isn't required on touch)
-	var btn_deck := _mk_button("DECK  [T]")
-	btn_deck.custom_minimum_size = Vector2(120, 18)
-	btn_deck.pressed.connect(_press_deck)
-	tsec.add_child(btn_deck)
+func _build_deck_flash() -> void:
+	deck_flash = _mk_label("", COL_STENCIL, 24)
+	deck_flash.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	deck_flash.anchor_left = 0.5; deck_flash.anchor_right = 0.5
+	deck_flash.anchor_top = 0.5; deck_flash.anchor_bottom = 0.5
+	deck_flash.offset_left = -200; deck_flash.offset_right = 200
+	deck_flash.offset_top = 120; deck_flash.offset_bottom = 160
+	deck_flash.modulate.a = 0.0
+	add_child(deck_flash)
 
-	# --- HINTS section ---
-	row.add_child(_mk_label("│", COL_DIM, 30))
-	var hsec := VBoxContainer.new()
-	hsec.add_theme_constant_override("separation", 1)
-	row.add_child(hsec)
-	hsec.add_child(_mk_label("CMD", COL_AMBER, 9))
-	hsec.add_child(_mk_label("[SPACE] pause + menu", COL_LABEL, 10))
-	hsec.add_child(_mk_label("click room → move", COL_DIM, 9))
+func flash_deck(deck_name: String) -> void:
+	if not deck_flash: return
+	deck_flash.text = "—  %s  —" % deck_name.to_lower()
+	_deck_flash_time_left = 2.0
 
-	# Spacer
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(spacer)
-	state_label = Label.new(); state_label.visible = false
-	row.add_child(state_label)
-
-func _make_weapon_slot(hotkey: int) -> Control:
-	# Tiny mini-bracket for each slot
-	var slot: HBoxContainer = HBoxContainer.new()
-	slot.add_theme_constant_override("separation", 3)
-	slot.custom_minimum_size = Vector2(96, 36)
-	# Hotkey label
-	var hk := _mk_label("[%d]" % hotkey, COL_AMBER, 10)
-	hk.custom_minimum_size = Vector2(18, 0)
-	slot.add_child(hk)
-	# Slot detail (currently empty)
-	var detail := VBoxContainer.new()
-	detail.add_theme_constant_override("separation", 1)
-	slot.add_child(detail)
-	var name_lbl := _mk_label("— MOUNT", COL_DIM, 10)
-	detail.add_child(name_lbl)
-	var bar := Control.new()
-	bar.custom_minimum_size = Vector2(70, 4)
-	bar.set_script(load("res://scripts/HudHpBar.gd"))
-	bar.set_meta("hp", 0.0)
-	detail.add_child(bar)
-	weapon_slot_labels.append({ "name": name_lbl, "bar": bar })
-	return slot
-
-# ---- 4. Quick menu (centered, on pause) ----
+# ---- 5. Quick menu (centered, on pause) ----
 
 func _build_quick_menu() -> void:
-	quick_menu_root = HudBracketClass.new()
-	quick_menu_root.accent_color = COL_CYAN
-	quick_menu_root.title_text = "COMMAND  QUICK ACCESS"
-	quick_menu_root.bracket_size = 22.0
-	quick_menu_root.inner_alpha = 0.10
-	quick_menu_root.custom_minimum_size = Vector2(440, 420)
+	# Restyled: no bracket frame, just a translucent dark backdrop and
+	# spare monospace labels. The pause menu reads as an emergency
+	# system console, not a videogame menu.
+	quick_menu_root = Control.new()
 	quick_menu_root.visible = false
 	quick_menu_root.process_mode = Node.PROCESS_MODE_ALWAYS
 	quick_menu_root.anchor_left = 0.5; quick_menu_root.anchor_right = 0.5
 	quick_menu_root.anchor_top = 0.5; quick_menu_root.anchor_bottom = 0.5
-	quick_menu_root.offset_left = -220; quick_menu_root.offset_top = -210
-	quick_menu_root.offset_right = 220; quick_menu_root.offset_bottom = 210
+	quick_menu_root.offset_left = -220; quick_menu_root.offset_top = -220
+	quick_menu_root.offset_right = 220; quick_menu_root.offset_bottom = 220
 	quick_menu_root.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(quick_menu_root)
+	# Backdrop
+	var bg := ColorRect.new()
+	bg.color = COL_MENU_BG
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	quick_menu_root.add_child(bg)
+	# Thin amber rule top/bottom (the only "frame")
+	var rt := ColorRect.new()
+	rt.color = Color(0.78, 0.55, 0.22, 0.55)
+	rt.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rt.anchor_left = 0.0; rt.anchor_right = 1.0
+	rt.anchor_top = 0.0; rt.anchor_bottom = 0.0
+	rt.offset_top = 0.0; rt.offset_bottom = 1.0
+	quick_menu_root.add_child(rt)
+	var rb := ColorRect.new()
+	rb.color = Color(0.78, 0.55, 0.22, 0.55)
+	rb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rb.anchor_left = 0.0; rb.anchor_right = 1.0
+	rb.anchor_top = 1.0; rb.anchor_bottom = 1.0
+	rb.offset_top = -1.0; rb.offset_bottom = 0.0
+	quick_menu_root.add_child(rb)
+	# Content
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 6)
+	v.anchor_left = 0.0; v.anchor_right = 1.0
+	v.anchor_top = 0.0; v.anchor_bottom = 1.0
+	v.offset_left = 28; v.offset_right = -28; v.offset_top = 22; v.offset_bottom = -22
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	quick_menu_root.add_child(v)
-	v.add_child(_mk_label("◢ DEFENSE", COL_AMBER, 10))
-	var b1 := _mk_button("Toggle Shields")
+	v.add_child(_mk_label("— PAUSED —", COL_STENCIL, 13))
+	v.add_child(_mk_label("", COL_STENCIL, 6))  # spacer
+	v.add_child(_mk_label("SYSTEMS", COL_STENCIL_DIM, 10))
+	var b1 := _mk_button("shields")
 	b1.custom_minimum_size = Vector2(260, 22)
 	b1.pressed.connect(func(): _toggle_addon("shields"))
 	v.add_child(b1); quick_buttons["shields"] = b1
-	v.add_child(_mk_label("◢ LIFE SUPPORT", COL_AMBER, 10))
-	var b2 := _mk_button("Toggle O2 Recycler")
+	var b2 := _mk_button("o2 recycler")
 	b2.custom_minimum_size = Vector2(260, 22)
 	b2.pressed.connect(func(): _toggle_addon("o2_recycler"))
 	v.add_child(b2); quick_buttons["o2_recycler"] = b2
-	v.add_child(_mk_label("◢ DIAGNOSTICS", COL_AMBER, 10))
+	v.add_child(_mk_label("", COL_STENCIL, 6))  # spacer
+	v.add_child(_mk_label("DIAGNOSTICS", COL_STENCIL_DIM, 10))
 	for spec in [
-		{"text": "Damage random door (TEST)", "fn": _damage_random_door},
-		{"text": "Repair all doors (TEST)",   "fn": _repair_all_doors},
-		{"text": "Damage crew (TEST)",        "fn": _damage_crew},
-		{"text": "Heal crew (TEST)",          "fn": _heal_crew},
-		{"text": "Hit shield (TEST)",         "fn": _hit_shield},
+		{"text": "damage random door", "fn": _damage_random_door},
+		{"text": "repair all doors",    "fn": _repair_all_doors},
+		{"text": "damage crew",         "fn": _damage_crew},
+		{"text": "heal crew",           "fn": _heal_crew},
+		{"text": "hit shield",          "fn": _hit_shield},
 	]:
 		var b := _mk_button(spec["text"])
 		b.custom_minimum_size = Vector2(260, 22)
 		b.pressed.connect(spec["fn"])
 		v.add_child(b)
-	v.add_child(_mk_label("press [SPACE] to resume", COL_DIM, 9))
+	v.add_child(_mk_label("", COL_STENCIL, 6))
+	v.add_child(_mk_label("[SPACE] resume", COL_STENCIL_DIM, 9))
 
 func set_paused(paused: bool) -> void:
 	if quick_menu_root: quick_menu_root.visible = paused
+	_set_menu_music_active(paused)
+	# Pause-duck: tween _pause_duck_db down to -80 on pause, back to 0 on
+	# resume. The per-frame compositor handles the rest.
+	if _pause_duck_tween and _pause_duck_tween.is_running():
+		_pause_duck_tween.kill()
+	_pause_duck_tween = create_tween()
+	var target: float = -80.0 if paused else 0.0
+	var dur: float = AMBIENT_FADE_OUT_S if paused else AMBIENT_FADE_IN_S
+	_pause_duck_tween.tween_property(self, "_pause_duck_db", target, dur)
+
+func set_leak_intensity(intensity: float) -> void:
+	# Continuous: 0 = no duck, 1 = music fully suppressed by the hiss.
+	# Combat computes this from the loudest leak's effective dB.
+	intensity = clampf(intensity, 0.0, 1.0)
+	_leak_duck_target_db = lerpf(0.0, LEAK_FULL_DUCK_DB, intensity)
+
+# ---- Menu music ----
+
+func _build_menu_music() -> void:
+	if not FileAccess.file_exists("audio/menu_music.wav"): return
+	var stream := _load_loop_wav("audio/menu_music.wav")
+	if stream == null: return
+	_menu_music_player = AudioStreamPlayer.new()
+	_menu_music_player.stream = stream
+	_menu_music_player.bus = "Master"  # bypasses tinnitus duck — menu is meta
+	_menu_music_player.volume_db = -80.0  # silent until paused
+	_menu_music_player.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(_menu_music_player)
+
+func _build_ambient_music() -> void:
+	if not FileAccess.file_exists("audio/ambient_music.wav"): return
+	var stream := _load_loop_wav("audio/ambient_music.wav")
+	if stream == null: return
+	_ambient_music_player = AudioStreamPlayer.new()
+	_ambient_music_player.stream = stream
+	_ambient_music_player.bus = "Master"
+	_ambient_music_player.volume_db = AMBIENT_PEAK_DB
+	_ambient_music_player.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(_ambient_music_player)
+	_ambient_music_player.play()
+
+# Gunfire sidechain — modifies _gun_duck_db (not volume_db) so it composes
+# cleanly with the per-frame leak duck. Attack → hold → release.
+func on_gun_fire() -> void:
+	if _ambient_music_player == null: return
+	if _gun_duck_tween and _gun_duck_tween.is_running():
+		_gun_duck_tween.kill()
+	_gun_duck_tween = create_tween()
+	# Target duck offset = AMBIENT_DUCK_DB - AMBIENT_PEAK_DB (negative)
+	var duck_offset: float = AMBIENT_DUCK_DB - AMBIENT_PEAK_DB
+	_gun_duck_tween.tween_property(self, "_gun_duck_db",
+		duck_offset, AMBIENT_DUCK_ATTACK_S)
+	_gun_duck_tween.tween_interval(AMBIENT_DUCK_HOLD_S)
+	_gun_duck_tween.tween_property(self, "_gun_duck_db",
+		0.0, AMBIENT_DUCK_RELEASE_S)
+
+func _set_menu_music_active(active: bool) -> void:
+	if _menu_music_player == null: return
+	if _menu_music_tween and _menu_music_tween.is_running():
+		_menu_music_tween.kill()
+	if active:
+		# No fade-in — the first hit of the track is the point.
+		_menu_music_player.volume_db = MENU_MUSIC_PEAK_DB
+		if not _menu_music_player.playing:
+			_menu_music_player.play()
+	else:
+		# Fade in AMPLITUDE space (not dB) so the perceptual taper is even.
+		# A linear dB fade collapses the audible portion to the first 15%
+		# of the duration; this spreads it across the whole window.
+		_menu_music_tween = create_tween()
+		_menu_music_tween.tween_method(_apply_menu_music_amp, 1.0, 0.0, MENU_MUSIC_FADE_S)
+		_menu_music_tween.tween_callback(func():
+			if _menu_music_player: _menu_music_player.stop())
+
+func _apply_menu_music_amp(amp: float) -> void:
+	if _menu_music_player == null: return
+	if amp <= 0.0001:
+		_menu_music_player.volume_db = -80.0
+	else:
+		_menu_music_player.volume_db = MENU_MUSIC_PEAK_DB + linear_to_db(amp)
+
+func _load_loop_wav(path: String) -> AudioStreamWAV:
+	# Minimal RIFF/WAVE parser — keeps these music streams independent of
+	# Combat.gd's loader. Forces loop_mode so the track plays back
+	# continuously while the bus is active.
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null: return null
+	if f.get_buffer(4).get_string_from_ascii() != "RIFF":
+		f.close(); return null
+	f.get_32()
+	if f.get_buffer(4).get_string_from_ascii() != "WAVE":
+		f.close(); return null
+	var bits := 16
+	var channels := 1
+	var rate := 44100
+	var data_bytes := PackedByteArray()
+	var audio_format := 0
+	var fmt_found := false
+	while f.get_position() < f.get_length():
+		var chunk_id_bytes := f.get_buffer(4)
+		if chunk_id_bytes.size() < 4: break
+		var chunk_id := chunk_id_bytes.get_string_from_ascii()
+		var chunk_size := f.get_32()
+		if chunk_id == "fmt ":
+			audio_format = f.get_16()
+			channels = f.get_16()
+			rate = f.get_32()
+			f.get_32(); f.get_16()
+			bits = f.get_16()
+			if chunk_size > 16: f.get_buffer(chunk_size - 16)
+			fmt_found = true
+		elif chunk_id == "data":
+			data_bytes = f.get_buffer(chunk_size)
+		else:
+			f.get_buffer(chunk_size)
+	f.close()
+	if not fmt_found or data_bytes.is_empty() or audio_format != 1: return null
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS if bits == 16 else AudioStreamWAV.FORMAT_8_BITS
+	stream.mix_rate = rate
+	stream.stereo = (channels == 2)
+	stream.data = data_bytes
+	stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	stream.loop_begin = 0
+	var bytes_per_sample: int = 1 if bits == 8 else 2
+	stream.loop_end = data_bytes.size() / (bytes_per_sample * channels)
+	return stream
 
 # ---- Callbacks ----
-
-func _toggle_interior() -> void:
-	if not ship: return
-	ship.set_interior_lights(not ship.interior_lights_on)
-	_refresh()
-
-func _toggle_exterior() -> void:
-	if not ship: return
-	ship.set_exterior_lights(not ship.exterior_lights_on)
-	_refresh()
 
 func _toggle_addon(id: String) -> void:
 	PowerManager.set_active(id, not PowerManager.is_active(id))
 	_refresh()
-
-func _press_deck() -> void:
-	if not ship: return
-	if ship.has_method("player_at_lift") and ship.player_at_lift():
-		if ship.has_method("cycle_deck"):
-			ship.cycle_deck()
-			_refresh()
-	else:
-		GameState.log_message.emit("Stand on the lift to change decks.")
 
 func _damage_random_door() -> void:
 	if not ship or ship.doors.is_empty(): return
@@ -419,58 +468,70 @@ func _heal_crew() -> void:
 
 func _hit_shield() -> void:
 	if not ship or not ship.has_method("shield_impact"): return
-	# Pick a random point on the shield perimeter (XZ plane = the visible
-	# slice from top-down camera).
 	var angle: float = randf() * TAU
 	var dir := Vector2(cos(angle), sin(angle))
 	var pos: Vector3 = ship.shield_point_at_dir(dir)
 	ship.shield_impact(pos)
 
+# ---- Live update helpers (called per-frame from _process) ----
+
+func _update_hull() -> void:
+	if not v_hull or not combat: return
+	var hull_hp: float = 1.0
+	if "_hull_damage_total" in combat:
+		hull_hp = max(0.0, 1.0 - (combat._hull_damage_total / 100.0))
+	v_hull.text = "hull  %s" % _bar_str(hull_hp, 10)
+	if hull_hp <= 0.2:
+		v_hull.add_theme_color_override("font_color", COL_CRITICAL)
+	elif hull_hp <= 0.5:
+		v_hull.add_theme_color_override("font_color", COL_STRAIN)
+	else:
+		v_hull.add_theme_color_override("font_color", COL_STENCIL)
+
+func _update_pwr() -> void:
+	if not v_pwr: return
+	# Power readout as a STATE WORD, not numbers. The exact number doesn't
+	# matter for gameplay — only "is it holding, straining, failing." The
+	# vague word forces the player to act on feel rather than a clean stat.
+	var state: String = PowerManager.state()
+	var word: String = "holding"
+	var color: Color = COL_STENCIL
+	if state == "critical":
+		word = "failing"
+		color = COL_CRITICAL
+	elif state == "strained":
+		word = "strained"
+		color = COL_STRAIN
+	v_pwr.text = "pwr   %s" % word
+	v_pwr.add_theme_color_override("font_color", color)
+
+# Public refresh — still called by Combat when toggling lights / addons.
+# Now just delegates to the live updaters (and the quick-menu state).
 func _refresh() -> void:
-	if power_meter: power_meter.queue_redraw()
-	if hull_bar: hull_bar.queue_redraw()
 	if not ship: return
-	# Light toggle button text + color
-	var on_col := Color(0.70, 1.0, 0.85)
-	btn_interior.text = "INT  [I]  %s" % ("ON" if ship.interior_lights_on else "OFF")
-	btn_interior.add_theme_color_override("font_color",
-		on_col if ship.interior_lights_on else COL_LABEL)
-	btn_exterior.text = "EXT  [E]  %s" % ("ON" if ship.exterior_lights_on else "OFF")
-	btn_exterior.add_theme_color_override("font_color",
-		on_col if ship.exterior_lights_on else COL_LABEL)
-	# Quick-menu addon button states
 	for id in quick_buttons:
 		var b: Button = quick_buttons[id]
 		var on: bool = PowerManager.is_active(id)
-		var label_prefix: String = b.text.split("  (")[0]
-		b.text = "%s  (%s)" % [label_prefix, "ON" if on else "OFF"]
+		var label_prefix: String = b.text.split("  [")[0]
+		b.text = "%s  [%s]" % [label_prefix, "on" if on else "off"]
 		b.add_theme_color_override("font_color",
-			on_col if on else COL_LABEL)
-	# Power readout
-	var d: float = PowerManager.current_demand()
-	var g: float = PowerManager.generation
-	var avail: float = max(0.0, g - d)
-	power_label.text = "%.1f/%.1f" % [avail, g]
-	var state: String = PowerManager.state()
-	var c := COL_LABEL
-	if state == "strained": c = COL_AMBER
-	elif state == "critical": c = COL_RED
-	power_label.add_theme_color_override("font_color", c)
-	# Reactor label
-	if reactor_label:
-		reactor_label.text = "%.0f/%.0f" % [avail, g]
-		reactor_label.add_theme_color_override("font_color", c)
-	# Deck label
-	if deck_label and ship.has_method("current_deck_name"):
-		deck_label.text = ship.current_deck_name()
-	# Crew HP rows
-	for row in crew_rows:
-		var bar: Control = row["hp_bar"]
-		if bar and combat and "crew_hp" in combat:
-			bar.set_meta("hp", combat.crew_hp)
-			bar.queue_redraw()
-		# Mark frame critical if crew dying
-		f_crew.critical = combat and "crew_hp" in combat and combat.crew_hp < 0.3
+			COL_STENCIL if on else COL_STENCIL_DIM)
+	if ship_mark and ship.has_method("current_deck_name"):
+		ship_mark.text = "— %s —" % ship.current_deck_name().to_lower()
+	_update_hull()
+	_update_pwr()
+
+func _bar_str(value: float, cells: int) -> String:
+	# Block-character bar — full blocks fill, then partial, then shade for empties
+	var filled: int = int(round(value * cells))
+	filled = clampi(filled, 0, cells)
+	var s := ""
+	for i in range(cells):
+		if i < filled:
+			s += "█"
+		else:
+			s += "░"
+	return s
 
 func _on_state_changed(_state: String) -> void:
 	_refresh()

@@ -19,33 +19,37 @@ sky_material = SubResource("sky_mat")
 background_mode = 2
 sky = SubResource("sky")
 ambient_light_source = 3
-ambient_light_color = Color(0.07, 0.10, 0.13, 1.0)
-ambient_light_energy = 0.18
+ambient_light_color = Color(0.07, 0.10, 0.14, 1.0)
+ambient_light_energy = 0.24
 tonemap_mode = 3
-tonemap_exposure = 1.1
+tonemap_exposure = 1.20
 glow_enabled = true
-glow_intensity = 0.7
-glow_strength = 1.25
-glow_bloom = 0.25
+glow_intensity = 0.80
+glow_strength = 1.30
+glow_bloom = 0.28
 glow_blend_mode = 1
-glow_hdr_threshold = 0.95
+glow_hdr_threshold = 1.00
 fog_enabled = true
 fog_light_color = Color(0.04, 0.07, 0.10, 1.0)
-fog_light_energy = 0.8
-fog_density = 0.025
-fog_aerial_perspective = 0.35
+fog_light_energy = 0.75
+fog_density = 0.028
+fog_aerial_perspective = 0.42
 volumetric_fog_enabled = true
-volumetric_fog_density = 0.018
-volumetric_fog_albedo = Color(0.05, 0.09, 0.12, 1.0)
+volumetric_fog_density = 0.026
+volumetric_fog_albedo = Color(0.07, 0.10, 0.13, 1.0)
 volumetric_fog_emission = Color(0.0, 0.0, 0.0, 1.0)
+volumetric_fog_anisotropy = 0.30
+volumetric_fog_length = 28.0
 ssao_enabled = true
-ssao_intensity = 1.4
-ssao_radius = 0.6
-ssao_detail = 1.0
+ssao_intensity = 1.9
+ssao_radius = 0.65
+ssao_detail = 1.2
+ssao_power = 1.4
 ssil_enabled = false
 adjustment_enabled = true
-adjustment_saturation = 1.18
-adjustment_contrast = 1.08
+adjustment_saturation = 0.96
+adjustment_contrast = 1.15
+adjustment_brightness = 1.0
 
 [sub_resource type="CapsuleMesh" id="crew_mesh"]
 radius = 0.30
@@ -106,6 +110,10 @@ emission = Color(0.0, 1.0, 0.0, 1.0)
 emission_energy_multiplier = 4.0
 roughness = 0.10
 
+[sub_resource type="CapsuleShape3D" id="crew_capsule_shape"]
+radius = 0.30
+height = 1.30
+
 [sub_resource type="BoxMesh" id="shoulder_mesh"]
 size = Vector3(0.12, 0.16, 0.10)
 
@@ -122,8 +130,8 @@ environment = SubResource("env")
 
 [node name="SunFill" type="DirectionalLight3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, -0.087, 0.996, 0, -0.996, -0.087, 0, 8, 0)
-light_color = Color(0.55, 0.65, 0.85, 1.0)
-light_energy = 0.18
+light_color = Color(0.50, 0.58, 0.72, 1.0)
+light_energy = 0.20
 shadow_enabled = false
 
 [node name="Camera" type="Camera3D" parent="."]
@@ -134,8 +142,11 @@ far = 80.0
 [node name="Ship" type="Node3D" parent="."]
 script = ExtResource("2_ship")
 
-[node name="Crew" type="Node3D" parent="."]
+[node name="Crew" type="CharacterBody3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5, 0.65, -2.5)
+
+[node name="Collision" type="CollisionShape3D" parent="Crew"]
+shape = SubResource("crew_capsule_shape")
 
 [node name="Body" type="MeshInstance3D" parent="Crew"]
 mesh = SubResource("crew_mesh")
@@ -173,15 +184,6 @@ material_override = SubResource("visor_mat")
 
 
 [node name="UI" type="CanvasLayer" parent="."]
-
-[node name="HelpLabel" type="Label" parent="UI"]
-offset_left = 16.0
-offset_top = 12.0
-offset_right = 700.0
-offset_bottom = 36.0
-theme_override_colors/font_color = Color(0.45, 0.55, 0.58, 1.0)
-theme_override_font_sizes/font_size = 13
-text = "Click a room to move the crew.  [I] interior lights  [E] exterior lights  [SPACE] pause + quick menu"
 
 [node name="BottomPanel" type="Control" parent="UI"]
 script = ExtResource("3_panel")

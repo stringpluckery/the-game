@@ -82,6 +82,145 @@ ASH is the most loaded object in the game. Things that can happen:
 ASH is the player's first major moral and tactical decision and the
 emergent-story engine for the rest of the run.
 
+## Body accumulation
+
+Corpses are not just narrative beats. ASH is the entry point, but the
+system generalizes: every boarder kill leaves a body, and bodies are an
+**accumulating environmental pressure**.
+
+Each corpse on the ship contributes:
+- A **body-sanity decay multiplier** when the player is nearby
+- A **disease-vector roll** per shipboard time tick
+- An attraction to **Infested** intruder archetypes
+
+### Disposal options
+Each option costs something. There is no clean way to get rid of a body.
+
+- **Airlock vent** — cheap, fast, irreversible. Triggers an exterior
+  light / aggro spike (the venting plume registers from outside).
+  Loses any items / logs the body was carrying.
+- **Incinerate** — power + fuel cost. Section unusable during burn.
+  Smoke can bleed into adjacent rooms if seals fail.
+- **Freeze / store** — limited slots, reversible. Power-dependent:
+  freezer failure decomposes everything stored at once.
+- **Leave** — free. Body-sanity hit + disease vector + attracts
+  Infested.
+
+### Corpse interaction forcing functions
+The player cannot ignore corpses indefinitely. The dominant "step over
+everything" strategy is locked out by tying real progress to interaction:
+
+- Some doors and systems require **biometric data** from specific dead
+  crew (palm scanners, retinal locks, voice samples).
+- Some logs are stored on **personal devices** carried by the dead.
+- Some intruder kills drop **only-good-on-them** items (a unique key
+  card, a syringe of the specific antitoxin they reacted to).
+
+Ignoring corpses means locking out part of the run.
+
+## Sanity — two pressures, one presentation
+
+The player sees a single sanity state, expressed through HUD distortion,
+voice lines, and behavior (see below). Internally, sanity has **two
+pressure sources** pulling against each other:
+
+- **BODY_SANITY** — drops from proximity to corpses, decomposition,
+  gore, the smell of dead crew. Reduced by disposing of bodies.
+- **ISOLATION_SANITY** — drops over time when no living contact has
+  been made. Reduced by contact events.
+
+The combined score drives all effects. The player must infer which
+pressure is dominant from context — am I surrounded by bodies, or have
+I been alone for hours?
+
+### Contact sources (isolation relief)
+- **Radio chatter** — small relief
+- **Visual contact** with another ship in the void — small relief
+- **AI conversation** — small relief, but corrupts the AI (see below)
+- **Docking with live healthy humans** — large relief, rare
+
+Contact does NOT fully refill sanity. It grants a partial restore + a
+**decaying window**: ~N "good jumps" of damped decay before the normal
+rate resumes. Hide-forever is a losing strategy because contact is a
+real resource the player must spend time and risk acquiring.
+
+### Sanity tiers and effects
+
+**80–100% (clean).** He's calm. No HUD lies. No voice. Maybe one
+ambient line every 15+ minutes.
+
+**50–80% (worn).** HUD readings occasionally drift by small amounts.
+Voice: diegetic confusion triggered by actual ship sounds — "What was
+that?" / "Hello?" / "Anyone?" Most lines never resolve. No reassurance.
+
+**25–50% (cracking).** HUD lies become frequent. Voice: self-talk and
+talks to ASH (especially if ASH is still dead). "Get a grip." / "Just
+the ship." / "Did you see that? Yeah, me neither."
+
+**0–25% (broken).** HUD actively misreports. Voice: hallucinated
+dialogue with crew who aren't there, contradictions to what's on
+screen, repetition. **Loss-of-control effects** kick in.
+
+### Loss-of-control effects (low sanity)
+Four rules:
+1. **Telegraphed.** There is always a visible cue (input lag, stutter,
+   brief screen shake) before the character acts without input.
+2. **Never directly causes permadeath.** Actions have a delay window or
+   "snap back" reset. Eternal Darkness model.
+3. **Scales with severity.** Small at 25%, severe at 0%.
+4. **80% benign / 20% malign.** Most loss-of-control moments are
+   unsettling-but-harmless. The minority that could cost the player
+   must be telegraphed loudest.
+
+Examples:
+- WASD input lag / brief direction inversion
+- Character walks toward a point without input
+- Gun fails to fire on click, then fires unprompted seconds later
+- Character "interacts" with an empty console
+- Brief view sway / camera tilt
+
+### Voice lines — internal monologue
+Bypasses the tinnitus duck (the voice is inside the player's head, not
+in the room — see Audio).
+
+- **Pool of ~20+ unique lines per tier minimum.** No repetition within
+  a session. Repetition kills the effect faster than any other failure.
+- **Diegetic > unprompted.** ~80% of lines trigger from actual game
+  events: a sound, an opening door, finding a body, finishing a repair,
+  the AI speaking. The other 20% are unprompted — those are the
+  unsettling ones.
+- **Resolve ambiguously.** Most lines never get answered. "What was
+  that?" hangs. No reassurance.
+- **Low-sanity lines lie or contradict reality.** "Oh, you're back
+  [crew name]" — but no one is there. "I told you to stop opening that
+  door" — but the door is closed. The voice becomes an unreliable
+  narrator. This is the audio-side equivalent of the HUD lying.
+- **Talks to ASH.** Especially when ASH is dead. Especially as sanity
+  drops. Deepens the corpse mechanic for free.
+- **Suppressed during stealth.** If a Stalker is hunting and the player
+  is hiding, no muttering. Replace with rapid shallow breaths or held
+  breath. The *absence* of muttering during a hide sequence is itself
+  a horror beat.
+
+## AI corruption
+
+The ship's AI provides isolation-sanity relief at a small rate per
+interaction — talking to it counts as contact. Each use increases a
+**hidden corruption value**.
+
+- **Gradual**, not event-based. There is no single moment when "the AI
+  turned bad."
+- **Player cannot directly confirm.** No "AI status: corrupted"
+  readout.
+- **Irreversible within a run.** Once corruption begins, it only
+  worsens.
+- At sufficient corruption, the AI **lies**: wrong door reports, false
+  threat warnings, misdirected resource info. No visible indicator. The
+  player must infer corruption from behavior over time.
+
+The convenient contact source is the one most likely to deceive you.
+Real cost to over-reliance.
+
 ## Core loop
 
 1. **Wake** — title sequence / cold open establishes the run
@@ -115,17 +254,29 @@ braided together. Each *encounter type* leans into one:
 
 ### Resources
 - **Power** — already implemented. Central to survival. Most decisions
-  reduce to "what do I keep on?"
+  reduce to "what do I keep on?" See **Exterior lights tradeoff** below.
 - **Oxygen** — per-room; ties to power; breach drops it fast
 - **Heat** — passive drain; engines + life support hold it
 - **Fuel** — for each jump; running out = drifting forever
 - **Medbay supplies** — drugs, sutures, sealant; used for healing self,
   treating crew, reviving ASH cleanly
 - **Scrap / parts** — repair components for the ship itself
-- **Sanity (you)** — capacity for stress; drops on stressful events,
-  recovers on rest + safe stretches
+- **Sanity (you)** — see the dedicated **Sanity** section above for the
+  two-pressure model, tiered effects, voice lines, and
+  loss-of-control rules.
 - **Crew bonds** — invisible, tracked. Crew you've shared bad encounters
   with trust you more. Trust modifies their willingness to take risks.
+
+### Exterior lights — aggro tradeoff
+Power routed to exterior / running lights makes the ship more visible to
+external threats. Higher external draw = higher chance an external
+encounter "notices" the ship during travel.
+
+Going dark reduces aggro but costs interior visibility (your top-down
+view of the ship dims) and may force tradeoffs against other systems
+sharing the same generation budget. This is the central
+power-management lever during the **Travel** phase: visibility vs.
+concealment threaded through a single dial.
 
 ### Solo character control
 - Top-down 3D view (already built)
@@ -150,9 +301,23 @@ braided together. Each *encounter type* leans into one:
 | Drifting hulk  | Common     | Industrial  | Scrap, fuel, sometimes parts |
 | Distress call  | Uncommon   | Psychological | Maybe a survivor; maybe a trap |
 | Cosmic anomaly | Rare       | Cosmic      | Tech, lore, sanity tax       |
-| Station        | Rare       | Mixed       | Resupply, trade, maybe a job |
+| Station        | Rare       | Mixed       | Resupply, trade — but sanity outcome is variable (see below) |
 | Boarder attack | Triggered  | Body horror | Stop the threat — survive    |
 | Derelict       | Common     | Industrial + Body | Salvage, rare equipment, risk of contamination |
+
+### Docking — sanity tiers
+On dock, the station rolls one of three states. The player cannot
+pre-scan. Each rewrites the encounter's value:
+
+- **NO_HUMANS** — empty station. Time-based small sanity hit during
+  the dock procedure (the *absence* is the hit).
+- **DEAD_HUMANS** — corpses present. Worse hit — body sanity stacks
+  on top of the empty-station baseline.
+- **LIVE_HEALTHY** — large isolation restoration. Rare. The single
+  biggest sanity event in the game outside narrative beats.
+
+Docking is therefore a real gamble, not just resupply. Players will
+weigh "I need parts" against "I might be docking with a tomb."
 
 ### Intruders aboard
 Different threat patterns:
@@ -187,15 +352,56 @@ Light, FTL-style:
 
 ## What we add (priority order)
 
-1. **The Dead Man entity** in medbay — corpse Node3D, state machine,
-   interaction prompts
-2. **Audio system** — procedural drone + sound triggers per event
-3. **Solo-character input refinements** — sprint, sneak, interact, carry
-4. **Encounter system** — abstraction for spawning event nodes
-5. **Sanity meter** — invisible state, drives HUD distortion at low values
-6. **One real encounter type** — start with "drifting hulk" salvage
-7. **Boarder intruder** — one threat that boards and stalks the ship
-8. **Meta-progression journal** + run save state
+1. **The Dead Man entity** in medbay — corpse, state machine,
+   interaction prompts (entry point to the corpse system)
+2. **Body accumulation + disposal systems** — airlock/incinerate/freeze/leave
+   with their respective costs, biometric/log forcing functions
+3. **Sanity — both pressures** — body + isolation pressure tracking,
+   contact-source decay window, tiered effects table
+4. **Voice line system** — tiered pool, diegetic triggers, stealth
+   suppression, ASH conversations
+5. **Audio: ambient + threat cues** — procedural drone bed, footsteps,
+   per-intruder signature sounds (audio mix chain already built)
+6. **AI conversation + corruption** — small contact relief that lies
+   silently over time
+7. **HUD-lies framework** — readouts that drift / contradict reality
+   at low sanity tiers (works alongside loss-of-control input effects)
+8. **Solo-character refinements** — sprint, sneak, interact, carry
+   (1 large / 2 small)
+9. **Encounter system** — abstraction for spawning event nodes
+10. **First real encounter** — "drifting hulk" salvage
+11. **First boarder intruder** — start with a Stalker archetype
+12. **Docking encounter** — with the NO_HUMANS / DEAD_HUMANS / LIVE_HEALTHY tier roll
+13. **Meta-progression journal** + run save state
+
+## First-run experience (deliberate teaching)
+
+Permadeath roguelike + invisible sanity + lying HUD + AI corruption
+the player cannot directly confirm = a confused first 20 minutes if
+unmanaged. The first run needs deliberate scaffolding so players have
+a baseline of honest behavior to detect drift against.
+
+Rule: **two systems are loud and obvious before the lies start.**
+
+- **Power is honest.** PowerManager doesn't lie about itself. Players
+  learn to triage generation vs. demand in the opening minutes.
+- **ASH's state is observable.** Frozen / Recent / Sealed are visible
+  on first inspection. The first major decision is taken under
+  visible information.
+
+Lying systems are sequenced in:
+- HUD does not begin lying until sanity drops below the 50% tier.
+- AI corruption does not start producing deceptive output until the
+  player has talked to it several times.
+- Voice lines start at the 50–80% tier with simple diegetic confusion
+  ("What was that?") before escalating.
+
+By the time deception begins, the player has spent enough time with
+honest behavior to detect drift.
+
+The first run is allowed to be lost. The **lore journal** still logs
+what happened during the run, so even a confused first attempt yields
+meta-progression value. Failure-as-tutorial.
 
 ## What we drop / de-emphasize
 

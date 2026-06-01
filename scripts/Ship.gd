@@ -3,6 +3,11 @@ extends Node3D
 # Floor + walls (with door gaps) + ceiling + per-room OmniLight + props +
 # emissive accents. Single ship at origin.
 
+# Emitted on the 0→1 transition of any current-deck door's target_openness.
+# Listeners use it to react to player proximity events (voice monologue,
+# threat-audio cues, etc.).
+signal door_started_opening
+
 const ROOM := Data.ROOM_SIZE     # 5m
 const WALL_T := Data.WALL_THICKNESS  # 0.3m
 const WALL_H := Data.WALL_HEIGHT     # 3m
@@ -14,6 +19,17 @@ const HALF := ROOM
 const HULL_PLATING_TEX := preload("res://art/processed/hulls/hull_plating.png")
 const HULL_PLATING_NORMAL_TEX := preload("res://art/processed/hulls/hull_plating_normal.png")
 const SHIELD_SHADER := preload("res://shaders/shield.gdshader")
+
+# Interior + exterior PBR materials (evillair eU pack, CC-BY-SA 4.0).
+# Loaded once at startup via raw Image so we don't depend on Godot's
+# import pipeline. Triplanar so same material drops onto any box.
+#
+# Inner / outer walls intentionally NOT textured — only their thin top
+# strip is visible from strict top-down, so the PBR cost isn't worth it.
+# They stay on flat colored materials.
+var _mat_floor: StandardMaterial3D = null
+var _mat_door: StandardMaterial3D = null
+var _mat_hull_ext: StandardMaterial3D = null
 
 const SHIELD_RADIUS := 9.5
 const SHIELD_CENTER := Vector3(0, 0.5, 0.5)
@@ -83,6 +99,8 @@ var lift_pad: MeshInstance3D = null
 
 func _ready() -> void:
 	_build_target = self
+	# --- Load interior PBR textures once ---
+	_load_interior_materials()
 	# --- Shared exterior geometry ---
 	_build_hull_exterior()
 	_build_outer_walls()
@@ -119,10 +137,12 @@ func _ready() -> void:
 			strays.append(get_child(ci))
 		for s in strays:
 			s.reparent(deck_root)
-	# Default to first deck visible only
+	# Default to first deck visible only. Also toggle collision so the
+	# inactive deck's walls/doors don't block the crew through the floor.
 	current_deck_idx = 0
 	for i in range(_decks.size()):
 		_decks[i]["root"].visible = (i == 0)
+		_apply_deck_collision(i, i == 0)
 	# --- Shared post-build elements ---
 	_build_target = self
 	_build_exterior_light()
@@ -150,6 +170,47 @@ func _hull_material(albedo: Color, rough: float = 0.7, metallic: float = 0.35) -
 	mat.metallic = metallic
 	return mat
 
+# ---- Interior PBR loader ----
+
+func _load_interior_materials() -> void:
+	# Cache PBR materials at startup. Triplanar-mapped so they drop onto
+	# any box dimension. Half-res (1024) on load for memory.
+	# Walls (inner + outer) intentionally skipped — only their top strip
+	# is visible from top-down, not worth the GPU cost.
+	_mat_floor    = _pbr_material("eU_floortile6", 0.40, 0.65, 0.10)
+	_mat_door     = _pbr_material("eU_wallpanel2", 0.55, 0.50, 0.30)
+	_mat_hull_ext = _pbr_material("eU_wallpanel6", 0.22, 0.55, 0.45)  # exterior hull plating
+
+func _pbr_material(set_name: String, uv_scale: float,
+		rough: float, metallic: float) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.roughness = rough
+	mat.metallic = metallic
+	mat.uv1_triplanar = true
+	mat.uv1_world_triplanar = true
+	mat.uv1_scale = Vector3(uv_scale, uv_scale, uv_scale)
+	var albedo := _load_png_texture("art/textures/%s_BaseColor.png" % set_name, true)
+	var normal := _load_png_texture("art/textures/%s_Normal.png" % set_name, true)
+	var rough_tex := _load_png_texture("art/textures/%s_Roughness.png" % set_name, true)
+	if albedo: mat.albedo_texture = albedo
+	if normal:
+		mat.normal_enabled = true
+		mat.normal_texture = normal
+		mat.normal_scale = 1.0
+	if rough_tex:
+		mat.roughness_texture = rough_tex
+	return mat
+
+func _load_png_texture(path: String, downscale_half: bool) -> Texture2D:
+	if not FileAccess.file_exists(path): return null
+	var img := Image.new()
+	var err: int = img.load(path)
+	if err != OK: return null
+	if downscale_half:
+		img.resize(img.get_width() / 2, img.get_height() / 2, Image.INTERPOLATE_LANCZOS)
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
 func _hull_emissive_material(albedo: Color, emission: Color, emission_energy: float,
 		rough: float = 0.7, metallic: float = 0.35) -> StandardMaterial3D:
 	# Hull material with subtle self-emission so it's visible against space.
@@ -163,24 +224,34 @@ func _hull_emissive_material(albedo: Color, emission: Color, emission_energy: fl
 	return mat
 
 func _hull_plating_material() -> StandardMaterial3D:
-	# Textured hull plating — hex panels + bolts + weathering baked into albedo,
-	# plus a generated tangent-space normal map for real surface depth under
-	# any lighting. Triplanar mapping so any geometry gets consistent density.
-	var mat := StandardMaterial3D.new()
-	mat.albedo_texture = HULL_PLATING_TEX
-	mat.albedo_color = Color(0.78, 0.82, 0.86)
-	mat.normal_enabled = true
-	mat.normal_texture = HULL_PLATING_NORMAL_TEX
-	mat.normal_scale = 1.4
-	mat.roughness = 0.60
-	mat.metallic = 0.55
-	mat.emission_enabled = true
-	mat.emission = Color(0.20, 0.28, 0.34)
-	mat.emission_energy_multiplier = 0.04
-	mat.uv1_triplanar = true
-	mat.uv1_world_triplanar = true
-	mat.uv1_scale = Vector3(0.18, 0.18, 0.18)
-	return mat
+	# Exterior hull plating. Prefers the eU_wallpanel6 PBR material loaded
+	# at startup; falls back to the original generated hex texture if the
+	# pack isn't present.
+	if _mat_hull_ext != null:
+		# Duplicate so per-instance tweaks (emission for visibility against
+		# space) don't pollute the cached shared material.
+		var mat := _mat_hull_ext.duplicate() as StandardMaterial3D
+		mat.albedo_color = Color(0.78, 0.82, 0.86)
+		mat.emission_enabled = true
+		mat.emission = Color(0.20, 0.28, 0.34)
+		mat.emission_energy_multiplier = 0.04
+		return mat
+	# Fallback: original hex plating.
+	var fallback := StandardMaterial3D.new()
+	fallback.albedo_texture = HULL_PLATING_TEX
+	fallback.albedo_color = Color(0.78, 0.82, 0.86)
+	fallback.normal_enabled = true
+	fallback.normal_texture = HULL_PLATING_NORMAL_TEX
+	fallback.normal_scale = 1.4
+	fallback.roughness = 0.60
+	fallback.metallic = 0.55
+	fallback.emission_enabled = true
+	fallback.emission = Color(0.20, 0.28, 0.34)
+	fallback.emission_energy_multiplier = 0.04
+	fallback.uv1_triplanar = true
+	fallback.uv1_world_triplanar = true
+	fallback.uv1_scale = Vector3(0.18, 0.18, 0.18)
+	return fallback
 
 func _emissive_material(base: Color, emission: Color, energy: float = 2.0) -> StandardMaterial3D:
 	var mat := StandardMaterial3D.new()
@@ -209,6 +280,32 @@ func _box(pos: Vector3, size: Vector3, mat: Material, parent = null,
 	var p: Node3D = parent if parent != null else _build_target
 	p.add_child(mi)
 	return mi
+
+func _solid_box(pos: Vector3, size: Vector3, mat: Material, parent = null,
+		cast_shadow: bool = true) -> StaticBody3D:
+	# Same as _box but wraps the mesh in a StaticBody3D with a matching
+	# BoxShape3D collider. Use for walls, hull, and anything the crew should
+	# bump into. (Plain _box stays for decoration.)
+	var body := StaticBody3D.new()
+	body.position = pos
+	var col := CollisionShape3D.new()
+	var bshape := BoxShape3D.new()
+	bshape.size = size
+	col.shape = bshape
+	body.add_child(col)
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	mi.mesh = bm
+	mi.material_override = mat
+	mi.cast_shadow = (
+		GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow
+		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	)
+	body.add_child(mi)
+	var p: Node3D = parent if parent != null else _build_target
+	p.add_child(body)
+	return body
 
 func _omni(pos: Vector3, color: Color, energy: float, range_m: float,
 		shadow: bool = true) -> OmniLight3D:
@@ -690,15 +787,11 @@ func _build_hull_exterior() -> void:
 		crate_mat_dark, self, false)
 
 func _build_floor() -> void:
-	var floor_mat := _hull_material(Color(0.05, 0.07, 0.09), 0.6, 0.55)
+	# Real PBR hex-plate floor texture; fall back to flat color if missing.
+	var floor_mat: Material = _mat_floor if _mat_floor != null \
+		else _hull_material(Color(0.05, 0.07, 0.09), 0.6, 0.55)
 	_box(Vector3(0, -0.05, 0), Vector3(HALF * 2 + 0.6, 0.1, HALF * 2 + 0.6),
 		floor_mat, self, false)
-	# Inset grid plates for visual interest
-	var plate_mat := _hull_material(Color(0.075, 0.10, 0.12), 0.75, 0.3)
-	for ix in range(-2, 3):
-		for iz in range(-2, 3):
-			_box(Vector3(ix * 2.0, 0.001, iz * 2.0), Vector3(1.85, 0.005, 1.85),
-				plate_mat, self, false)
 
 func _build_ceiling() -> void:
 	var mat := _hull_material(Color(0.03, 0.04, 0.05), 0.85, 0.1)
@@ -706,31 +799,41 @@ func _build_ceiling() -> void:
 		mat, self, false)
 
 func _build_outer_walls() -> void:
-	var mat := _hull_material(Color(0.085, 0.10, 0.12), 0.55, 0.45)
+	# Plain colored material — only the thin top strip is visible from
+	# top-down, so the PBR pass isn't worth its GPU cost here.
+	var mat: Material = _hull_material(Color(0.085, 0.10, 0.12), 0.55, 0.45)
+	# Outer-hull walls are tagged so bullet hits to them register as
+	# breach-causing damage. Inner walls / doors stay un-tagged — shooting
+	# them is just cosmetic, no air leak.
 	# North (-Z)
-	_box(Vector3(0, WALL_H / 2.0, -HALF - WALL_T / 2.0),
-		Vector3(HALF * 2.0 + WALL_T * 2.0, WALL_H, WALL_T), mat)
+	_solid_box(Vector3(0, WALL_H / 2.0, -HALF - WALL_T / 2.0),
+		Vector3(HALF * 2.0 + WALL_T * 2.0, WALL_H, WALL_T), mat).set_meta("hull_exterior", true)
 	# South (+Z)
-	_box(Vector3(0, WALL_H / 2.0,  HALF + WALL_T / 2.0),
-		Vector3(HALF * 2.0 + WALL_T * 2.0, WALL_H, WALL_T), mat)
+	_solid_box(Vector3(0, WALL_H / 2.0,  HALF + WALL_T / 2.0),
+		Vector3(HALF * 2.0 + WALL_T * 2.0, WALL_H, WALL_T), mat).set_meta("hull_exterior", true)
 	# West (-X)
-	_box(Vector3(-HALF - WALL_T / 2.0, WALL_H / 2.0, 0),
-		Vector3(WALL_T, WALL_H, HALF * 2.0), mat)
+	_solid_box(Vector3(-HALF - WALL_T / 2.0, WALL_H / 2.0, 0),
+		Vector3(WALL_T, WALL_H, HALF * 2.0), mat).set_meta("hull_exterior", true)
 	# East (+X)
-	_box(Vector3( HALF + WALL_T / 2.0, WALL_H / 2.0, 0),
-		Vector3(WALL_T, WALL_H, HALF * 2.0), mat)
+	_solid_box(Vector3( HALF + WALL_T / 2.0, WALL_H / 2.0, 0),
+		Vector3(WALL_T, WALL_H, HALF * 2.0), mat).set_meta("hull_exterior", true)
 
 func _build_inner_walls(door_specs: Array = []) -> void:
 	# Two inner walls form a cross dividing 4 rooms.
 	# Each has a door gap. Build as segments.
 	if door_specs.is_empty():
 		door_specs = Data.DECKS[current_deck_idx]["doors"]
-	var mat := _hull_material(Color(0.10, 0.115, 0.135), 0.55, 0.45)
-	# Vertical inner wall (runs along Z axis at X=0). Door gaps at z=-2.5 and z=2.5.
-	# Segments: z=[-5, -3.3], z=[-1.7, 1.7], z=[3.3, 5]
+	# Plain colored — only top strip visible from top-down (see outer walls).
+	var mat: Material = _hull_material(Color(0.10, 0.115, 0.135), 0.55, 0.45)
+	# The middle wall is split into two pieces around the lift atrium so the
+	# crew can walk diagonally into the central pad from any corner room.
+	var atrium: float = Data.LIFT_ATRIUM_HALF
+	# Vertical inner wall (runs along Z axis at X=0). Door gaps at z=±2.5.
+	# Atrium gap at z=[-atrium, +atrium] around the lift.
 	var z_segments := [
 		[-HALF, -2.5 - DOOR_W / 2.0],
-		[-2.5 + DOOR_W / 2.0, 2.5 - DOOR_W / 2.0],
+		[-2.5 + DOOR_W / 2.0, -atrium],
+		[ atrium, 2.5 - DOOR_W / 2.0],
 		[ 2.5 + DOOR_W / 2.0,  HALF],
 	]
 	for seg in z_segments:
@@ -739,12 +842,14 @@ func _build_inner_walls(door_specs: Array = []) -> void:
 		var center_z: float = (z_a + z_b) / 2.0
 		var length: float = z_b - z_a
 		if length > 0.01:
-			_box(Vector3(0, WALL_H / 2.0, center_z),
+			_solid_box(Vector3(0, WALL_H / 2.0, center_z),
 				Vector3(WALL_T, WALL_H, length), mat)
-	# Horizontal inner wall (runs along X axis at Z=0). Door gaps at x=-2.5 and x=2.5.
+	# Horizontal inner wall (runs along X axis at Z=0). Door gaps at x=±2.5.
+	# Atrium gap at x=[-atrium, +atrium] around the lift.
 	var x_segments := [
 		[-HALF, -2.5 - DOOR_W / 2.0],
-		[-2.5 + DOOR_W / 2.0, 2.5 - DOOR_W / 2.0],
+		[-2.5 + DOOR_W / 2.0, -atrium],
+		[ atrium, 2.5 - DOOR_W / 2.0],
 		[ 2.5 + DOOR_W / 2.0,  HALF],
 	]
 	for seg in x_segments:
@@ -753,7 +858,7 @@ func _build_inner_walls(door_specs: Array = []) -> void:
 		var center_x: float = (x_a + x_b) / 2.0
 		var length: float = x_b - x_a
 		if length > 0.01:
-			_box(Vector3(center_x, WALL_H / 2.0, 0),
+			_solid_box(Vector3(center_x, WALL_H / 2.0, 0),
 				Vector3(length, WALL_H, WALL_T), mat)
 	# Door floor sills only (thin amber threshold strips — don't cover the door
 	# from top-down view because they're flush with the floor)
@@ -778,12 +883,19 @@ func _build_rooms_and_lights(rooms: Array = []) -> void:
 		var center: Vector3 = r["center"]
 		var accent: Color = r["accent"]
 		# Light source only — no visible fixture mesh (it blocks the top-down view).
+		# Lighting pass: dimmer + smaller range than before so each room reads as
+		# a pool of light in a darker context (horror-appropriate). Accent color
+		# retains more of its tint (lerp 0.20 toward white instead of 0.40), so
+		# rooms stay visually distinct without being washed out.
 		var light := _omni(
 			Vector3(center.x, WALL_H - 0.4, center.z),
-			accent.lerp(Color.WHITE, 0.4),
-			3.5,
-			7.0,
+			accent.lerp(Color.WHITE, 0.30),
+			3.6,    # close to original 3.5; volumetrics + AO carry the atmosphere
+			6.8,
 			true)
+		# Boost interaction with the volumetric fog so light shafts read more
+		# clearly from above. Subtle god-rays from each room light.
+		light.light_volumetric_fog_energy = 1.4
 		ambient_lights.append(light)
 		rooms_built.append({
 			"id": r["id"],
@@ -919,33 +1031,47 @@ func _build_doors(door_specs: Array = []) -> void:
 		var door_root := Node3D.new()
 		door_root.position = spec["pos"]
 		_build_target.add_child(door_root)
-		# Two half-slabs that slide apart along the wall's length
-		var slab_door_mat := _hull_emissive_material(
-			Color(0.42, 0.46, 0.50), Color(0.50, 0.58, 0.62), 0.06, 0.55, 0.45)
+		# Two half-slabs that slide apart along the wall's length.
+		# Uses the PBR wallpanel2 material if loaded; fallback emissive
+		# hull material otherwise.
+		var slab_door_mat: Material = _mat_door if _mat_door != null \
+			else _hull_emissive_material(Color(0.42, 0.46, 0.50), Color(0.50, 0.58, 0.62), 0.06, 0.55, 0.45)
 		# Status LED material — color encodes door hp.
 		# Each door gets its OWN material instance so we can fade colors
 		# independently.
 		var trim_mat := _emissive_material(Color(0.18, 0.22, 0.18),
 			Color(0.30, 1.0, 0.40), 0.8)
 		var halves := []
-		# Door size: 0.8m per half along wall axis, 2.4m tall, WALL_T+0.1 thick
+		# Door size: 0.8m per half along wall axis, 2.4m tall, WALL_T+0.1 thick.
+		# Each half is an AnimatableBody3D (kinematic body that interacts with
+		# CharacterBody3D crew) containing both the visible slab mesh and its
+		# matching BoxShape3D collider. Moves under script control via the
+		# existing _apply_door_pose; physics engine sees the motion correctly.
 		for sign_dir in [-1.0, 1.0]:
-			var half := MeshInstance3D.new()
-			var bm := BoxMesh.new()
+			var half := AnimatableBody3D.new()
+			var slab_size: Vector3
 			if spec["axis"] == "vert":
-				# Wall runs along Z (vertical wall in our axis convention).
-				# Door spans Z, slides in Z. Slab size: thickness x height x width
-				bm.size = Vector3(WALL_T + 0.05, 2.4, 0.8)
-				half.mesh = bm
-				# Closed: slab center at sign_dir * 0.4 in Z
+				# Wall runs along Z. Door spans Z, slides in Z.
+				slab_size = Vector3(WALL_T + 0.05, 2.4, 0.8)
 				half.position = Vector3(0, 1.2, sign_dir * 0.4)
 			else:
-				# Horizontal wall — door spans X, slides in X
-				bm.size = Vector3(0.8, 2.4, WALL_T + 0.05)
-				half.mesh = bm
+				# Horizontal wall — door spans X, slides in X.
+				slab_size = Vector3(0.8, 2.4, WALL_T + 0.05)
 				half.position = Vector3(sign_dir * 0.4, 1.2, 0)
-			half.material_override = slab_door_mat
-			half.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+			# Visible slab
+			var slab_mesh := MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			bm.size = slab_size
+			slab_mesh.mesh = bm
+			slab_mesh.material_override = slab_door_mat
+			slab_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+			half.add_child(slab_mesh)
+			# Collision shape — matches the slab exactly.
+			var col := CollisionShape3D.new()
+			var bshape := BoxShape3D.new()
+			bshape.size = slab_size
+			col.shape = bshape
+			half.add_child(col)
 			door_root.add_child(half)
 			halves.append(half)
 			# Status LED on the TOP edge of the slab (visible from above as a
@@ -1038,12 +1164,17 @@ func _process(delta: float) -> void:
 		_apply_strained_lighting(delta, chaos)
 	else:
 		_apply_stable_lighting(delta)
-	# Door open/close based on watched actor proximity
+	# Door open/close based on watched actor proximity. Also detect the
+	# 0→1 transition so listeners (voice monologue, threat audio) can react.
 	if watched_actor != null:
 		var actor_pos: Vector3 = watched_actor.position
 		for d in doors:
 			var dist: float = actor_pos.distance_to(d["world_pos"])
-			d["target_openness"] = 1.0 if dist < 1.6 else 0.0
+			var new_target: float = 1.0 if dist < 1.6 else 0.0
+			var prev_target: float = d.get("target_openness", 0.0)
+			if prev_target == 0.0 and new_target == 1.0:
+				door_started_opening.emit()
+			d["target_openness"] = new_target
 	# Smoothly interpolate door openness
 	for d in doors:
 		var current: float = d["openness"]
@@ -1179,10 +1310,27 @@ func switch_deck(idx: int) -> bool:
 	if idx < 0 or idx >= _decks.size(): return false
 	if idx == current_deck_idx: return false
 	_decks[current_deck_idx]["root"].visible = false
+	_apply_deck_collision(current_deck_idx, false)
 	current_deck_idx = idx
 	_decks[current_deck_idx]["root"].visible = true
+	_apply_deck_collision(current_deck_idx, true)
 	GameState.log_message.emit("Lift → %s" % _decks[idx]["info"]["name"])
 	return true
+
+func _apply_deck_collision(deck_idx: int, active: bool) -> void:
+	# Walk the deck root subtree and enable/disable collision on every
+	# CollisionObject3D. Hiding a deck (visible=false) doesn't disable physics
+	# — without this, inactive deck walls/doors still block the crew.
+	if deck_idx < 0 or deck_idx >= _decks.size(): return
+	_set_collision_recursive(_decks[deck_idx]["root"], active)
+
+func _set_collision_recursive(node: Node, active: bool) -> void:
+	if node is CollisionObject3D:
+		var co: CollisionObject3D = node
+		co.collision_layer = 1 if active else 0
+		co.collision_mask = 1 if active else 0
+	for child in node.get_children():
+		_set_collision_recursive(child, active)
 
 func cycle_deck() -> bool:
 	if _decks.size() < 2: return false
