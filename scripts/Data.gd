@@ -6,6 +6,40 @@ const ROOM_SIZE := 5.0
 const WALL_HEIGHT := 3.0
 const WALL_THICKNESS := 0.3
 
+# Hull silhouette (top-down). Single source of truth — Ship.gd's
+# _build_hull_exterior reads this, and the shields popup uses the same
+# polygon to draw the real ship in the readout. Units are meters in
+# ship-local space (-Z = bow forward). PackedVector2Array constructors
+# aren't allowed in const exprs in Godot 4, so this is a var.
+var HULL_OUTLINE: PackedVector2Array = PackedVector2Array([
+	Vector2(0.0,  -8.6),
+	Vector2(1.4,  -8.0),
+	Vector2(2.8,  -7.0),
+	Vector2(4.2,  -5.4),
+	Vector2(5.3,  -3.5),
+	Vector2(5.5,  -1.0),
+	Vector2(5.6,   1.4),
+	Vector2(5.5,   3.5),
+	Vector2(5.0,   4.7),
+	Vector2(4.4,   6.6),
+	Vector2(4.6,   8.4),
+	Vector2(3.1,   9.1),
+	Vector2(1.4,   8.0),
+	Vector2(0.0,   8.3),
+	Vector2(-1.4,  8.0),
+	Vector2(-3.1,  9.1),
+	Vector2(-4.6,  8.4),
+	Vector2(-4.4,  6.6),
+	Vector2(-5.0,  4.7),
+	Vector2(-5.5,  3.5),
+	Vector2(-5.6,  1.4),
+	Vector2(-5.5, -1.0),
+	Vector2(-5.3, -3.5),
+	Vector2(-4.2, -5.4),
+	Vector2(-2.8, -7.0),
+	Vector2(-1.4, -8.0),
+])
+
 const DECKS := [
 	{
 		"id": "cmd",

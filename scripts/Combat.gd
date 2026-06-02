@@ -17,12 +17,33 @@ const CAMERA_HEIGHT := 22.0
 var gun_muzzle: Node3D = null            # marker node at the barrel tip (child of crew)
 var muzzle_light: OmniLight3D = null     # bright transient lamp for the flash
 var muzzle_flash: Node3D = null  # multi-spike flash assembly at the barrel tip
+
+# ---- Weapons ----
+enum Weapon { PISTOL = 0, FLAMETHROWER = 1 }
+const WEAPON_NAMES := ["pistol", "flamethrower"]
+var _current_weapon: int = Weapon.PISTOL
+var _pistol_root: Node3D = null
+var _flamethrower_root: Node3D = null
+var _flame_muzzle: Node3D = null
+var _flame_stream: Sprite3D = null  # active while LMB held with flamethrower
+var _flame_firing: bool = false
+const FlameStreamScript = preload("res://scripts/FlameStream.gd")
+const FireSurfaceScript = preload("res://scripts/FireSurface.gd")
+const FLAMETHROWER_RANGE := 3.5
+const FLAME_TICK_S := 0.10
+var _flame_tick_t: float = 0.0
+# Per-room burning surface sprite (auto-spawned on ignite, freed on extinguish)
+var _fire_surfaces: Dictionary = {}  # room_id -> Sprite3D
 var _muzzle_flash_time: float = 0.0
 var _gunshot_player: AudioStreamPlayer = null
 var _tinnitus_player: AudioStreamPlayer = null
 var _tinnitus_level: float = 0.0   # 0 = silent, 1 = deafening ring
 var _projectiles: Array = []   # array of { node, velocity, life }
 var _hull_damage_total: float = 0.0   # accumulates every bullet that hits the ship
+
+# Per-room first-entry tracking for the "breach" voice line — fires once
+# per room per descent below O2 < 0.5, resets when O2 climbs back above.
+var _o2_voiced_rooms: Dictionary = {}
 
 # Per-spot hull damage. Hits within HULL_SPOT_RADIUS of an existing spot
 # accumulate to that spot. When a spot exceeds the leak threshold an air
@@ -66,6 +87,19 @@ const SHAKE_DURATION := 0.45
 # Internal-monologue voice system (child node, instantiated in _ready).
 var voice: Node = null
 const VoiceMonologueScript = preload("res://scripts/VoiceMonologue.gd")
+const InteractorScript = preload("res://scripts/Interactor.gd")
+const InteractPromptScript = preload("res://scripts/InteractPrompt.gd")
+const BreachRepairScript = preload("res://scripts/BreachRepair.gd")
+const ConsolePopupScript = preload("res://scripts/ConsolePopup.gd")
+const ShieldModeHudScript = preload("res://scripts/ShieldModeHud.gd")
+var interactor: Node3D = null
+var interact_prompt: Control = null
+var console_popup: Control = null
+var shield_mode_hud: Control = null
+var _shield_mode_active: bool = false
+var _shield_dragging: bool = false
+var _shield_drag_start_angle: float = 0.0
+var _shield_drag_start_rotation: float = 0.0
 var _fire_cooldown: float = 0.0
 const FIRE_RATE := 0.14         # seconds between auto-fire shots while LMB held
 const PROJECTILE_SPEED := 60.0
@@ -112,6 +146,10 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	crew_anchor_y = crew.position.y
 	_build_gun()
+	_build_flamethrower()
+	# Listen for room fire transitions so we can free spent burning VFX.
+	if ShipState.has_signal("room_fire_changed"):
+		ShipState.room_fire_changed.connect(_on_room_fire_changed)
 	# Strict top-down: camera straight overhead, ship "forward" (-Z) is up on screen.
 	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 	camera.size = 22.0
@@ -167,6 +205,50 @@ func _ready() -> void:
 	add_child(voice)
 	if ship.has_signal("door_started_opening"):
 		ship.door_started_opening.connect(_on_door_started_opening)
+	# Hand ShipState a reference to self so its O2 sim can poll active leaks.
+	ShipState.combat = self
+	# --- Interaction system ---
+	# Player-attached sensor + screen-space prompt. Wired so completion of any
+	# repair-flavored Interactable can hit the existing "repair_complete"
+	# voice trigger.
+	interact_prompt = InteractPromptScript.new()
+	interact_prompt.camera = camera
+	$UI.add_child(interact_prompt)
+	interactor = InteractorScript.new()
+	interactor.actor = crew
+	interactor.prompt = interact_prompt
+	interactor.progress_changed.connect(interact_prompt.set_progress)
+	crew.add_child(interactor)
+	# Subsystem console popup overlay — opened by SubsystemRepair on E tap.
+	console_popup = ConsolePopupScript.new()
+	$UI.add_child(console_popup)
+	# Shield-mode HUD overlay — shown only when shield_mode is active.
+	shield_mode_hud = ShieldModeHudScript.new()
+	$UI.add_child(shield_mode_hud)
+
+func open_subsystem_console(addon_id: String, addon_label: String,
+		accent: Color) -> void:
+	if addon_id == "shields":
+		enter_shield_mode()
+		return
+	if console_popup and console_popup.has_method("open"):
+		console_popup.open(addon_id, addon_label, accent)
+
+# ---------------- Shield mode ----------------
+
+func enter_shield_mode() -> void:
+	if _shield_mode_active: return
+	_shield_mode_active = true
+	if shield_mode_hud and shield_mode_hud.has_method("show_hud"):
+		shield_mode_hud.show_hud()
+	GameState.log_message.emit("shield mode — drag shield to rotate, ESC/move to exit")
+
+func exit_shield_mode() -> void:
+	if not _shield_mode_active: return
+	_shield_mode_active = false
+	_shield_dragging = false
+	if shield_mode_hud and shield_mode_hud.has_method("hide_hud"):
+		shield_mode_hud.hide_hud()
 	# Screenshot mode: --screenshot in user args strips fx, captures, quits.
 	if "screenshot" in OS.get_cmdline_user_args():
 		_take_preview_screenshot()
@@ -184,6 +266,9 @@ func _process(delta: float) -> void:
 		_face_mouse()
 	_detect_environment()
 	_update_leak_room_state()
+	_update_player_o2(delta)
+	_tick_flame(delta)
+	_tick_smoke_damage(delta)
 
 func _update_leak_room_state() -> void:
 	# Per-frame: walk each active leak, compute door-occlusion attenuation
@@ -333,6 +418,10 @@ func _apply_wasd() -> void:
 	if Input.is_key_pressed(KEY_S): dir.z += 1.0
 	if Input.is_key_pressed(KEY_A): dir.x -= 1.0
 	if Input.is_key_pressed(KEY_D): dir.x += 1.0
+	# Any movement key in shield mode exits shield mode immediately —
+	# prevents accidental click-fire and matches design intent.
+	if _shield_mode_active and dir.length_squared() > 0.0001:
+		exit_shield_mode()
 	if dir.length_squared() > 0.0001:
 		dir = dir.normalized()
 	crew.velocity = Vector3(dir.x * crew_speed, 0.0, dir.z * crew_speed)
@@ -351,6 +440,22 @@ func _face_mouse() -> void:
 	crew.look_at(look_target, Vector3.UP)
 
 func _unhandled_input(event: InputEvent) -> void:
+	# Shield mode — ESC exits, LMB drags the bubble (does NOT fire).
+	if _shield_mode_active:
+		if event is InputEventKey and event.pressed and not event.echo \
+				and event.keycode == KEY_ESCAPE:
+			exit_shield_mode()
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventMouseButton \
+				and event.button_index == MOUSE_BUTTON_LEFT:
+			_handle_shield_mouse_button(event as InputEventMouseButton)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventMouseMotion and _shield_dragging:
+			_handle_shield_mouse_motion(event as InputEventMouseMotion)
+			get_viewport().set_input_as_handled()
+			return
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
 			KEY_SPACE:
@@ -360,9 +465,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				ship.set_interior_lights(not ship.interior_lights_on)
 				if bottom_panel: bottom_panel._refresh()
 				return
-			KEY_E:
+			KEY_L:
 				ship.set_exterior_lights(not ship.exterior_lights_on)
 				if bottom_panel: bottom_panel._refresh()
+				return
+			KEY_1:
+				_set_weapon(Weapon.PISTOL)
+				return
+			KEY_2:
+				_set_weapon(Weapon.FLAMETHROWER)
 				return
 			KEY_T:
 				if ship.has_method("player_at_lift") and ship.player_at_lift():
@@ -396,16 +507,57 @@ func _unhandled_input(event: InputEvent) -> void:
 					_set_environment(_env_mode)
 				GameState.log_message.emit("Env mode: %s" % _env_mode.to_upper())
 				return
-	# Pistol — single shot per LMB press. No auto-fire while held. (Future
-	# automatic weapons will use the existing per-frame held check instead.)
-	if event is InputEventMouseButton and event.pressed \
+	# LMB — behavior depends on current weapon.
+	# Pistol: single shot per press. Flamethrower: held-stream while LMB
+	# is down.
+	if event is InputEventMouseButton \
 			and event.button_index == MOUSE_BUTTON_LEFT \
 			and not get_tree().paused \
 			and not _is_dead \
-			and _fire_cooldown <= 0.0:
-		_fire_projectile()
-		_fire_cooldown = FIRE_RATE
+			and not _shield_mode_active:
+		if event.pressed:
+			if _current_weapon == Weapon.PISTOL and _fire_cooldown <= 0.0:
+				_fire_projectile()
+				_fire_cooldown = FIRE_RATE
+			elif _current_weapon == Weapon.FLAMETHROWER:
+				_start_flame_stream()
+		else:
+			# LMB release stops the flame stream.
+			if _current_weapon == Weapon.FLAMETHROWER:
+				_stop_flame_stream()
 		return
+
+# ---- Shield mode mouse handlers ----
+
+func _shield_world_angle_from_screen(screen_pos: Vector2) -> float:
+	# Pick a point on the shield plane (y = ShieldBubble.Y_HEIGHT) under
+	# the mouse cursor; compute world angle from ship origin. Convention
+	# matches ShipState.shields_rotation_rad (-Z = FWD = angle 0).
+	var origin: Vector3 = camera.project_ray_origin(screen_pos)
+	var direction: Vector3 = camera.project_ray_normal(screen_pos)
+	# Solve for y = 1.6 (matches ShieldBubble.Y_HEIGHT)
+	const SHIELD_Y := 1.6
+	if abs(direction.y) < 0.0001:
+		return ShipState.shields_rotation_rad
+	var t: float = (SHIELD_Y - origin.y) / direction.y
+	if t < 0:
+		return ShipState.shields_rotation_rad
+	var p: Vector3 = origin + direction * t
+	# atan2(x, -z) → 0 at -Z (FWD), +PI/2 at +X (STBD)
+	return atan2(p.x, -p.z)
+
+func _handle_shield_mouse_button(mb: InputEventMouseButton) -> void:
+	if mb.pressed:
+		_shield_dragging = true
+		_shield_drag_start_angle = _shield_world_angle_from_screen(mb.position)
+		_shield_drag_start_rotation = ShipState.shields_rotation_rad
+	else:
+		_shield_dragging = false
+
+func _handle_shield_mouse_motion(mm: InputEventMouseMotion) -> void:
+	var cur_angle: float = _shield_world_angle_from_screen(mm.position)
+	var delta: float = cur_angle - _shield_drag_start_angle
+	ShipState.set_shields_rotation(_shield_drag_start_rotation + delta)
 
 func _floor_pick(screen_pos: Vector2):
 	# Ray-plane intersection with the floor (y=0)
@@ -460,6 +612,22 @@ func _trigger_death() -> void:
 	if voice and voice.has_method("set_suppressed"):
 		voice.set_suppressed(true)
 	GameState.log_message.emit("— pink mist —")
+
+# Resurrect the crew — for testing only. Reverses the lethal effects of
+# _trigger_death so we can keep iterating without restarting the game.
+# Doesn't clean up persistent debris (blood stains, suit pieces) — those
+# stay as run history.
+func resurrect_crew() -> void:
+	if not _is_dead: return
+	_is_dead = false
+	crew_hp = 1.0
+	crew.visible = true
+	var col_shape: CollisionShape3D = crew.get_node_or_null("Collision")
+	if col_shape: col_shape.disabled = false
+	if voice and voice.has_method("set_suppressed"):
+		voice.set_suppressed(false)
+	_update_crew_led()
+	GameState.log_message.emit("— resurrected —")
 
 func _spawn_gore_burst(pos: Vector3) -> void:
 	# One-shot blood flipbook(s) at the death point. Falls back to the old
@@ -846,6 +1014,7 @@ func _build_gun() -> void:
 	gun_root.name = "Gun"
 	gun_root.position = Vector3(0.20, 0.30, -0.18)
 	crew.add_child(gun_root)
+	_pistol_root = gun_root
 
 	var body_mat := StandardMaterial3D.new()
 	body_mat.albedo_color = Color(0.05, 0.06, 0.08)
@@ -977,6 +1146,148 @@ func _build_gun() -> void:
 	# nodes that share this stream. Loop already enabled by _load_wav_raw.
 	if FileAccess.file_exists("audio/leak_hiss.wav"):
 		_leak_audio_stream = _load_wav_raw("audio/leak_hiss.wav")
+
+func _build_flamethrower() -> void:
+	# Cylinder backpack on the crew's back + short metal rod extending
+	# forward (toward -Z). Swap-visible with the pistol via weapon hotkeys.
+	var root := Node3D.new()
+	root.name = "Flamethrower"
+	root.position = Vector3(0, 0.0, 0)
+	crew.add_child(root)
+	_flamethrower_root = root
+	var metal := StandardMaterial3D.new()
+	metal.albedo_color = Color(0.18, 0.18, 0.20)
+	metal.metallic = 0.80
+	metal.roughness = 0.40
+	# Backpack — vertical cylinder behind the crew.
+	var back := MeshInstance3D.new()
+	var bm := CylinderMesh.new()
+	bm.top_radius = 0.16
+	bm.bottom_radius = 0.16
+	bm.height = 0.55
+	bm.radial_segments = 14
+	back.mesh = bm
+	back.material_override = metal
+	back.position = Vector3(0, 0.35, 0.20)  # +Z = behind the crew (faces -Z)
+	root.add_child(back)
+	# Small pressure-valve emissive dot on the tank top
+	var valve_mat := _emissive_material(Color(0.85, 0.40, 0.20))
+	var valve := MeshInstance3D.new()
+	var vm := SphereMesh.new()
+	vm.radius = 0.04
+	vm.height = 0.08
+	valve.mesh = vm
+	valve.material_override = valve_mat
+	valve.position = Vector3(0, 0.62, 0.20)
+	root.add_child(valve)
+	# Short rod (the actual "flamethrower nozzle") — in the right hand,
+	# extending forward.
+	var rod := MeshInstance3D.new()
+	var rm := CylinderMesh.new()
+	rm.top_radius = 0.035
+	rm.bottom_radius = 0.045
+	rm.height = 0.45
+	rm.radial_segments = 12
+	rod.mesh = rm
+	rod.material_override = metal
+	rod.rotation = Vector3(PI / 2.0, 0, 0)
+	rod.position = Vector3(0.20, 0.30, -0.18)
+	root.add_child(rod)
+	# Muzzle marker — at the rod tip, slightly forward.
+	_flame_muzzle = Node3D.new()
+	_flame_muzzle.position = Vector3(0.20, 0.30, -0.50)
+	root.add_child(_flame_muzzle)
+	root.visible = false   # hidden until weapon switch
+
+func _emissive_material(color: Color) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.emission_enabled = true
+	mat.emission = color
+	mat.emission_energy_multiplier = 1.8
+	return mat
+
+func _set_weapon(w: int) -> void:
+	if w < 0 or w >= WEAPON_NAMES.size(): return
+	if w == _current_weapon: return
+	_stop_flame_stream()
+	_current_weapon = w
+	if _pistol_root: _pistol_root.visible = (w == Weapon.PISTOL)
+	if _flamethrower_root: _flamethrower_root.visible = (w == Weapon.FLAMETHROWER)
+	GameState.log_message.emit("weapon: %s" % WEAPON_NAMES[w])
+	if bottom_panel and bottom_panel.has_method("set_weapon_name"):
+		bottom_panel.set_weapon_name(WEAPON_NAMES[w])
+
+func _start_flame_stream() -> void:
+	if _flame_stream != null or _flame_muzzle == null: return
+	var img := Image.new()
+	if img.load("art/textures/vfx/fire_blast.png") != OK: return
+	img.generate_mipmaps()
+	var tex := ImageTexture.create_from_image(img)
+	_flame_stream = FlameStreamScript.new()
+	_flame_stream.texture = tex
+	_flame_stream.pixel_size = 0.014
+	# Position the sprite center ~1.5m ahead of the muzzle so the
+	# upward flare reads as a cone leaving the rod.
+	_flame_stream.position = Vector3(0, 0, -1.5)
+	_flame_muzzle.add_child(_flame_stream)
+	_flame_firing = true
+	_flame_tick_t = 0.0
+
+func _stop_flame_stream() -> void:
+	_flame_firing = false
+	if _flame_stream != null:
+		_flame_stream.queue_free()
+		_flame_stream = null
+
+func _tick_flame(delta: float) -> void:
+	if not _flame_firing: return
+	if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		_stop_flame_stream()
+		return
+	_flame_tick_t += delta
+	if _flame_tick_t < FLAME_TICK_S: return
+	_flame_tick_t = 0.0
+	# Cast a short stream forward from the muzzle, ignite anything in the
+	# cone. For now: figure out which room is at the stream's tip and
+	# bump its fire intensity. Walls/doors don't catch — they're hull.
+	if _flame_muzzle == null: return
+	var tip: Vector3 = _flame_muzzle.global_position + \
+		(-_flame_muzzle.global_transform.basis.z) * FLAMETHROWER_RANGE
+	tip.y = 0.05
+	var room: Dictionary = ship.room_at_world_pos(tip)
+	var rid: String = room.get("id", "")
+	if rid == "": return
+	ShipState.ignite_room(rid, 0.20)
+	# Make sure a burning surface VFX exists for this room.
+	_ensure_fire_surface(rid, tip)
+
+func _tick_smoke_damage(delta: float) -> void:
+	if _is_dead: return
+	if ship == null: return
+	var room: Dictionary = ship.room_at_world_pos(crew.position)
+	var rid: String = room.get("id", "")
+	if rid == "": return
+	var smoke: float = ShipState.get_room_smoke(rid)
+	if smoke <= 0.05: return
+	# More smoke = more damage. Linear ramp.
+	damage_crew(ShipState.SMOKE_DAMAGE_RATE * smoke * delta)
+
+func _ensure_fire_surface(room_id: String, world_pos: Vector3) -> void:
+	if _fire_surfaces.has(room_id) and is_instance_valid(_fire_surfaces[room_id]):
+		return
+	var fs: Sprite3D = FireSurfaceScript.new()
+	fs.pixel_size = 0.022
+	fs.position = Vector3(world_pos.x, 0.06, world_pos.z)
+	add_child(fs)
+	_fire_surfaces[room_id] = fs
+
+func _on_room_fire_changed(room_id: String, value: float) -> void:
+	if value <= 0.0:
+		if _fire_surfaces.has(room_id):
+			var fs = _fire_surfaces[room_id]
+			if is_instance_valid(fs): fs.queue_free()
+			_fire_surfaces.erase(room_id)
 
 func _ensure_audio_buses() -> void:
 	# Tinnitus bus — straight to Master, no effects, never ducked.
@@ -1403,6 +1714,36 @@ func _any_leak_in_room(room_id: String) -> bool:
 			return true
 	return false
 
+func get_active_leaks() -> Array:
+	# Snapshot of leaks the ShipState O2 sim polls each frame. Only spots
+	# that currently have a live leak Node3D (i.e. unpatched).
+	var out: Array = []
+	for s in _hull_spots:
+		if s["leak"] != null:
+			out.append(s)
+	return out
+
+func _update_player_o2(delta: float) -> void:
+	if _is_dead: return
+	if ship == null: return
+	var room: Dictionary = ship.room_at_world_pos(crew.position)
+	var rid: String = room.get("id", "")
+	# Outside any room (vacuum / between decks during a lift) — suit handles
+	# it; no in-ship suffocation.
+	if rid == "": return
+	var o2: float = float(ShipState.room_o2.get(rid, 1.0))
+	if o2 < ShipState.O2_CRITICAL:
+		# Suffocation drains crew HP. Slow enough to react (1/0.10 ≈ 10s
+		# from full to dead at zero O2).
+		damage_crew(0.10 * delta)
+	# Voice trigger — diegetic confusion on first dip below 0.5 in a room.
+	# Resets once O2 climbs back above 0.7 so re-entry can re-fire.
+	if o2 < 0.5 and not _o2_voiced_rooms.has(rid):
+		_o2_voiced_rooms[rid] = true
+		if voice: voice.trigger("breach")
+	elif o2 > 0.7 and _o2_voiced_rooms.has(rid):
+		_o2_voiced_rooms.erase(rid)
+
 func _spawn_leak(pos: Vector3, normal: Vector3) -> Node3D:
 	# Persistent leak: looping 3D-positional hiss + stretched wispy gas
 	# particles being SUCKED OUT through the wall toward space.
@@ -1469,8 +1810,78 @@ func _spawn_leak(pos: Vector3, normal: Vector3) -> Node3D:
 			# the sprite's local space.
 			sprite.offset = Vector2(-half_cell_px, 0.0)
 			root.add_child(sprite)
+	# BreachRepair Interactable — parented to the leak root so it inherits
+	# position. The player walks up, holds E, consumes 1 part, leak gone.
+	var repair: Area3D = BreachRepairScript.new()
+	repair.hold_seconds = 4.0
+	repair.cost_resource = "parts"
+	repair.cost_amount = 1
+	repair.sensor_radius = 1.0
+	for s in _hull_spots:
+		if s["pos"].distance_to(pos) <= HULL_SPOT_RADIUS:
+			(repair as Object).set("spot", s)
+			break
+	(repair as Object).set("combat", self)
+	root.add_child(repair)
 	GameState.log_message.emit("— hull leak —")
 	return root
+
+func _complete_breach_repair(spot: Dictionary) -> void:
+	# Tear down the leak: free the audio + sprites (and the BreachRepair
+	# Interactable rides with the root since it's a child), mark the spot
+	# patched so re-hits at the same location can re-leak only via the
+	# normal hits-to-threshold path.
+	var leak_root: Node3D = spot.get("leak", null) as Node3D
+	if leak_root != null and is_instance_valid(leak_root):
+		leak_root.queue_free()
+	spot["leak"] = null
+	spot["audio"] = null
+	spot["patched"] = true
+	# Reset hits below threshold so the same spot doesn't immediately
+	# re-leak on the next hit — the patch *did* something.
+	spot["hits"] = max(0, int(spot.get("hits", 0)) - HULL_SPOT_LEAK_THRESHOLD)
+	_spawn_hull_patch(spot["pos"], spot["normal"])
+	if voice: voice.trigger("repair_complete")
+
+func _spawn_hull_patch(pos: Vector3, normal: Vector3) -> void:
+	# Permanent visible scar — small darker plate riveted over the breach.
+	# Uses the `patch` token from STYLE_GUIDE §2 (warm dim brown-gray),
+	# rough + lightly metallic + no emission. Persistent for the run.
+	var patch := MeshInstance3D.new()
+	var pm := BoxMesh.new()
+	pm.size = Vector3(0.55, 0.55, 0.05)
+	patch.mesh = pm
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.36, 0.30, 0.22)   # `patch` token midpoint
+	mat.roughness = 0.78
+	mat.metallic = 0.20
+	patch.material_override = mat
+	patch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Sit it 1cm proud of the wall surface so z-fighting can't show through.
+	patch.position = pos + normal * 0.01
+	patch.basis = _basis_aligned_to_y(normal)
+	add_child(patch)
+	# A few small rivet dots so the plate reads as "welded on", not painted.
+	var rivet_mat := StandardMaterial3D.new()
+	rivet_mat.albedo_color = Color(0.18, 0.16, 0.13)
+	rivet_mat.roughness = 0.55
+	rivet_mat.metallic = 0.55
+	for off in [Vector2(-0.22, -0.22), Vector2(0.22, -0.22),
+			Vector2(-0.22, 0.22), Vector2(0.22, 0.22)]:
+		var rivet := MeshInstance3D.new()
+		var rm := SphereMesh.new()
+		rm.radius = 0.025
+		rm.height = 0.05
+		rm.radial_segments = 6
+		rm.rings = 3
+		rivet.mesh = rm
+		rivet.material_override = rivet_mat
+		rivet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		# Position rivets in the patch's local frame (xy plane of the patch).
+		var local := Vector3(off.x, off.y, 0.03)
+		rivet.position = patch.global_position + (patch.basis * local)
+		rivet.basis = patch.basis
+		add_child(rivet)
 
 func _generate_scorch_textures() -> void:
 	# Reuse the splatter generator with a black-overwrite recolor so each

@@ -34,6 +34,13 @@ var v_pwr: Label = null
 var v_time: Label = null
 # Top-left ship mark
 var ship_mark: Label = null
+var _weapon_label: Label = null
+# Bottom-left stockpile readout — one Label per tracked resource.
+var stockpile_labels: Dictionary = {}  # id -> Label
+const STOCKPILE_ORDER := ["scrap", "parts", "fuel", "medbay"]
+const STOCKPILE_LABELS := {
+	"scrap": "scrap", "parts": "parts", "fuel": "fuel", "medbay": "meds"
+}
 # Deck-change flash (center-low)
 var deck_flash: Label = null
 var _deck_flash_time_left: float = 0.0
@@ -84,12 +91,14 @@ func _ready() -> void:
 	_session_start_ms = Time.get_ticks_msec()
 	_build_vitals()
 	_build_ship_mark()
+	_build_stockpile()
 	_build_deck_flash()
 	_build_quick_menu()
 	_build_menu_music()
 	_build_ambient_music()
 	PowerManager.demand_changed.connect(_refresh)
 	PowerManager.state_changed.connect(_on_state_changed)
+	Resources.changed.connect(_on_resource_changed)
 	set_process(true)
 
 func bind_ship(s: Node3D) -> void:
@@ -216,11 +225,48 @@ func _build_ship_mark() -> void:
 	box.add_child(_mk_label("cradle-7", COL_STENCIL_DIM, 11))
 	ship_mark = _mk_label("—", COL_STENCIL_DIM, 10)
 	box.add_child(ship_mark)
+	_weapon_label = _mk_label("wpn  [1] pistol", COL_STENCIL_DIM, 10)
+	box.add_child(_weapon_label)
 
 # Warning slot deliberately removed — a top-center "POWER CRITICAL" pop-up
 # would spoil events the player should *discover*. State degradation
 # instead surfaces through the world: lights flicker, sounds change, the
 # dude reacts via voice lines. Players check the readout themselves.
+
+# ---- 2b. Stockpile readout (bottom-left) ----
+
+func _build_stockpile() -> void:
+	# Four lowercase-stencil lines — the dude's pockets. No frame, no
+	# backdrop. Matches the asymmetric "hand-scribbled" stamp of the
+	# top-right vitals.
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 0)
+	box.anchor_left = 0.0; box.anchor_right = 0.0
+	box.anchor_top = 1.0; box.anchor_bottom = 1.0
+	box.offset_left = 18; box.offset_right = 200
+	box.offset_top = -78; box.offset_bottom = -10
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(box)
+	for id in STOCKPILE_ORDER:
+		var l: Label = _mk_label(_stockpile_text(id), COL_STENCIL_DIM, 11)
+		stockpile_labels[id] = l
+		box.add_child(l)
+
+func _stockpile_text(id: String) -> String:
+	# Slight asymmetric padding so the column doesn't read as a perfect
+	# data table — same trick as the vitals.
+	var label_s: String = STOCKPILE_LABELS.get(id, id)
+	return "%-5s %3d" % [label_s, Resources.get_count(id)]
+
+func _on_resource_changed(id: String, _value: int, _delta: int) -> void:
+	if not stockpile_labels.has(id): return
+	var l: Label = stockpile_labels[id]
+	l.text = _stockpile_text(id)
+	# Brief brighten — the flash IS the pickup feedback. No popup needed.
+	var tw := create_tween()
+	tw.tween_property(l, "modulate",
+		Color(1.6, 1.4, 1.1), 0.08)
+	tw.tween_property(l, "modulate", Color(1, 1, 1), 0.55)
 
 # ---- 3. Deck flash (center-low) ----
 
@@ -250,8 +296,8 @@ func _build_quick_menu() -> void:
 	quick_menu_root.process_mode = Node.PROCESS_MODE_ALWAYS
 	quick_menu_root.anchor_left = 0.5; quick_menu_root.anchor_right = 0.5
 	quick_menu_root.anchor_top = 0.5; quick_menu_root.anchor_bottom = 0.5
-	quick_menu_root.offset_left = -220; quick_menu_root.offset_top = -220
-	quick_menu_root.offset_right = 220; quick_menu_root.offset_bottom = 220
+	quick_menu_root.offset_left = -240; quick_menu_root.offset_top = -300
+	quick_menu_root.offset_right = 240; quick_menu_root.offset_bottom = 300
 	quick_menu_root.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(quick_menu_root)
 	# Backdrop
@@ -275,14 +321,22 @@ func _build_quick_menu() -> void:
 	rb.anchor_top = 1.0; rb.anchor_bottom = 1.0
 	rb.offset_top = -1.0; rb.offset_bottom = 0.0
 	quick_menu_root.add_child(rb)
-	# Content
+	# Content — wrapped in a ScrollContainer so long diagnostic lists
+	# scroll rather than overflowing the menu off the bottom of the screen.
+	var scroll := ScrollContainer.new()
+	scroll.anchor_left = 0.0; scroll.anchor_right = 1.0
+	scroll.anchor_top = 0.0; scroll.anchor_bottom = 1.0
+	scroll.offset_left = 22; scroll.offset_right = -22
+	scroll.offset_top = 18; scroll.offset_bottom = -18
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.mouse_filter = Control.MOUSE_FILTER_PASS
+	scroll.process_mode = Node.PROCESS_MODE_ALWAYS
+	quick_menu_root.add_child(scroll)
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 6)
-	v.anchor_left = 0.0; v.anchor_right = 1.0
-	v.anchor_top = 0.0; v.anchor_bottom = 1.0
-	v.offset_left = 28; v.offset_right = -28; v.offset_top = 22; v.offset_bottom = -22
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	quick_menu_root.add_child(v)
+	scroll.add_child(v)
 	v.add_child(_mk_label("— PAUSED —", COL_STENCIL, 13))
 	v.add_child(_mk_label("", COL_STENCIL, 6))  # spacer
 	v.add_child(_mk_label("SYSTEMS", COL_STENCIL_DIM, 10))
@@ -299,9 +353,22 @@ func _build_quick_menu() -> void:
 	for spec in [
 		{"text": "damage random door", "fn": _damage_random_door},
 		{"text": "repair all doors",    "fn": _repair_all_doors},
+		{"text": "damage random subsystem", "fn": _damage_random_subsystem},
+		{"text": "drain random room o2", "fn": _drain_random_o2},
+		{"text": "+5 scrap",            "fn": func(): Resources.add("scrap", 5)},
+		{"text": "+5 parts",            "fn": func(): Resources.add("parts", 5)},
+		{"text": "+5 fuel",             "fn": func(): Resources.add("fuel", 5)},
+		{"text": "+5 meds",             "fn": func(): Resources.add("medbay", 5)},
 		{"text": "damage crew",         "fn": _damage_crew},
 		{"text": "heal crew",           "fn": _heal_crew},
-		{"text": "hit shield",          "fn": _hit_shield},
+		{"text": "RESURRECT CREW",      "fn": _resurrect_crew},
+		{"text": "hit shield (legacy)", "fn": _hit_shield},
+		{"text": "shield hit  ↑ FWD",   "fn": func(): _shield_hit_dir(0)},
+		{"text": "shield hit  → STBD",  "fn": func(): _shield_hit_dir(PI * 0.5)},
+		{"text": "shield hit  ↓ AFT",   "fn": func(): _shield_hit_dir(PI)},
+		{"text": "shield hit  ← PORT",  "fn": func(): _shield_hit_dir(PI * 1.5)},
+		{"text": "shield: unlock next tier", "fn": func(): ShipState.unlock_shields_tier()},
+		{"text": "shield: reset state", "fn": _shield_reset},
 	]:
 		var b := _mk_button(spec["text"])
 		b.custom_minimum_size = Vector2(260, 22)
@@ -456,6 +523,20 @@ func _repair_all_doors() -> void:
 	for i in range(ship.doors.size()):
 		ship.update_door_hp(i, 1.0)
 
+func _damage_random_subsystem() -> void:
+	var ids: Array = ShipState.subsystem_hp.keys()
+	if ids.is_empty(): return
+	var id: String = ids[randi() % ids.size()]
+	ShipState.set_subsystem_hp(id, randf_range(0.2, 0.7))
+	GameState.log_message.emit("subsystem damaged: %s" % id)
+
+func _drain_random_o2() -> void:
+	var ids: Array = ShipState.room_o2.keys()
+	if ids.is_empty(): return
+	var id: String = ids[randi() % ids.size()]
+	ShipState.set_room_o2(id, 0.1)
+	GameState.log_message.emit("o2 drained: %s" % id)
+
 func _damage_crew() -> void:
 	if combat and combat.has_method("damage_crew"):
 		combat.damage_crew(0.18)
@@ -466,12 +547,44 @@ func _heal_crew() -> void:
 		combat.heal_crew(1.0)
 		_refresh()
 
+func _resurrect_crew() -> void:
+	if combat and combat.has_method("resurrect_crew"):
+		combat.resurrect_crew()
+
+func set_weapon_name(name: String) -> void:
+	if _weapon_label == null: return
+	var hot: String = "1" if name == "pistol" else ("2" if name == "flamethrower" else "?")
+	_weapon_label.text = "wpn  [%s] %s" % [hot, name]
+
 func _hit_shield() -> void:
 	if not ship or not ship.has_method("shield_impact"): return
 	var angle: float = randf() * TAU
 	var dir := Vector2(cos(angle), sin(angle))
 	var pos: Vector3 = ship.shield_point_at_dir(dir)
 	ship.shield_impact(pos)
+
+func _shield_hit_dir(world_angle_rad: float) -> void:
+	# Run the gameplay-side hit (charge-drop / quadrant decision) AND
+	# the existing visual impact arc so the in-world particle still plays.
+	var absorbed: bool = ShipState.shields_take_hit(world_angle_rad)
+	if ship and ship.has_method("shield_impact"):
+		var dir := Vector2(sin(world_angle_rad), -cos(world_angle_rad))
+		var pos: Vector3 = ship.shield_point_at_dir(dir)
+		ship.shield_impact(pos)
+	GameState.log_message.emit("shield hit %s — %s" % [
+		"@%d°" % int(rad_to_deg(world_angle_rad)),
+		"ABSORBED" if absorbed else "PASS-THROUGH"])
+
+func _shield_reset() -> void:
+	# Reset to fresh starting state: LOW unlocked, all quadrants on,
+	# full LOW-tier charge.
+	ShipState.shields_power_level = 1
+	ShipState.shields_power_level_unlocked = 1
+	ShipState.shields_rotation_rad = 0.0
+	ShipState.shields_quadrant_on = [true, true, true, true]
+	var mx: int = ShipState.shields_max_charge()
+	ShipState.shields_quadrant_charge = [mx, mx, mx, mx]
+	ShipState.shields_changed.emit()
 
 # ---- Live update helpers (called per-frame from _process) ----
 

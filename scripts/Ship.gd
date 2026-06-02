@@ -19,6 +19,27 @@ const HALF := ROOM
 const HULL_PLATING_TEX := preload("res://art/processed/hulls/hull_plating.png")
 const HULL_PLATING_NORMAL_TEX := preload("res://art/processed/hulls/hull_plating_normal.png")
 const SHIELD_SHADER := preload("res://shaders/shield.gdshader")
+const LootCacheScript := preload("res://scripts/LootCache.gd")
+const DoorRepairScript := preload("res://scripts/DoorRepair.gd")
+const SubsystemRepairScript := preload("res://scripts/SubsystemRepair.gd")
+const EquipmentRepairScript := preload("res://scripts/EquipmentRepair.gd")
+const SelfPatchScript := preload("res://scripts/SelfPatch.gd")
+const ShieldBubbleScript := preload("res://scripts/ShieldBubble.gd")
+
+# Imported GLTF assets — used to replace key procedural meshes with real
+# PBR-textured props. Loaded lazily (preload) so a missing asset just
+# fails the constant declaration cleanly.
+const ScifiCrateScene := preload("res://art/models/scifi_crate/scene.gltf")
+const MachineryDeviceScene := preload("res://art/models/machinery_device/scene.gltf")
+const MachinePartsScene := preload("res://art/models/machine_parts/scene.glb")
+
+# All 8 distinct part-spare meshes inside machine_parts.glb. Used to give
+# scattered floor-loot caches visual variety.
+const MACHINE_PART_NAMES := [
+	"SM_machine_spare_1", "SM_machine_spare_2", "SM_machine_spare_3",
+	"SM_machine_spare_4", "SM_machine_spare_5", "SM_machine_spare_6",
+	"SM_machine_spare_7", "T_machine_spare_8",
+]
 
 # Interior + exterior PBR materials (evillair eU pack, CC-BY-SA 4.0).
 # Loaded once at startup via raw Image so we don't depend on Godot's
@@ -30,6 +51,13 @@ const SHIELD_SHADER := preload("res://shaders/shield.gdshader")
 var _mat_floor: StandardMaterial3D = null
 var _mat_door: StandardMaterial3D = null
 var _mat_hull_ext: StandardMaterial3D = null
+
+# Console / screen textures loaded raw from disk at startup. Each subsystem
+# console picks one of these as its emissive face so the panels read as
+# actual screens, not flat painted boxes.
+var _tex_screen_planet: ImageTexture = null   # Screen.jpg — planetary readout
+var _tex_screen_monitor: ImageTexture = null  # MonitorDisplay.png — clean grid
+var _tex_screen_holo: ImageTexture = null     # HoloPanelText.png — text-heavy
 
 const SHIELD_RADIUS := 9.5
 const SHIELD_CENTER := Vector3(0, 0.5, 0.5)
@@ -101,6 +129,7 @@ func _ready() -> void:
 	_build_target = self
 	# --- Load interior PBR textures once ---
 	_load_interior_materials()
+	_load_screen_textures()
 	# --- Shared exterior geometry ---
 	_build_hull_exterior()
 	_build_outer_walls()
@@ -160,6 +189,20 @@ func _ready() -> void:
 	# total active default = 8.0 of 10.0 (stable). Turning on exterior pushes
 	# to 11.5 = critical, demonstrating the system.
 	PowerManager.state_changed.connect(_on_power_state_changed)
+	# In-world shield visualization. Spawned AFTER PowerManager has been
+	# populated so its _ready's visibility check sees the active shields.
+	var sb: Node3D = ShieldBubbleScript.new()
+	add_child(sb)
+	# Seed ShipState with per-room O2/temp and per-addon HP. Union across all
+	# decks so the autoload tracks every room the player can reach.
+	var all_room_ids: Array = []
+	for deck in Data.DECKS:
+		for r in deck["rooms"]:
+			if not all_room_ids.has(r["id"]):
+				all_room_ids.append(r["id"])
+	ShipState.init_rooms(all_room_ids)
+	ShipState.init_addons(PowerManager.addons.keys())
+	ShipState.ship = self
 
 # ---- Materials ----
 
@@ -265,6 +308,224 @@ func _emissive_material(base: Color, emission: Color, energy: float = 2.0) -> St
 
 # ---- Helpers ----
 
+func _load_screen_textures() -> void:
+	# Console / monitor textures live in art/textures/screens/. Loaded
+	# raw via Image.load so the project doesn't need .import sidecars
+	# for first-launch use — same pattern as the leak flipbook.
+	_tex_screen_planet = _load_disk_texture("art/textures/screens/Screen.jpg")
+	_tex_screen_monitor = _load_disk_texture("art/textures/screens/MonitorDisplay.png")
+	_tex_screen_holo = _load_disk_texture("art/textures/screens/HoloPanelText.png")
+
+func _load_disk_texture(path: String) -> ImageTexture:
+	if not FileAccess.file_exists(path):
+		push_warning("[screen] missing: %s" % path)
+		return null
+	var img := Image.new()
+	var err: int = img.load(path)
+	if err != OK:
+		push_warning("[screen] load failed: %s (err=%d)" % [path, err])
+		return null
+	print("[screen] loaded %s — %dx%d" % [path, img.get_width(), img.get_height()])
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+func _console_screen_config(addon_id: String) -> Dictionary:
+	# Per-subsystem screen config: which texture + UV crop. The asset
+	# images have a lot of black area; we zoom UVs to focus on the
+	# actual readout content (clock face, gauge strip, text column).
+	#
+	# Returns { tex, uv_scale, uv_offset, rotate90 }.
+	# uv1_scale + uv1_offset map output_uv → source_uv:
+	#   src.x = out.x * scale.x + offset.x
+	#   src.y = out.y * scale.y + offset.y
+	match addon_id:
+		"shields":
+			# Full Screen.jpg — already fills the frame.
+			return {"tex": _tex_screen_planet,
+				"uv_scale": Vector2(1.0, 1.0),
+				"uv_offset": Vector2(0.0, 0.0)}
+		"o2_recycler":
+			# Bottom strip of MonitorDisplay — temp / O2 / energy panel.
+			return {"tex": _tex_screen_monitor,
+				"uv_scale": Vector2(1.0, 0.18),
+				"uv_offset": Vector2(0.0, 0.82)}
+		"life_support":
+			# Top portion of MonitorDisplay — infinity logo + clock + date.
+			return {"tex": _tex_screen_monitor,
+				"uv_scale": Vector2(1.0, 0.46),
+				"uv_offset": Vector2(0.0, 0.0)}
+		"interior_lights":
+			# HoloPanelText has a narrow vertical text column at center
+			# x=0.43-0.57. Zoom into one column, tall and slim, repeated
+			# across the screen so it reads as "wall of telemetry."
+			return {"tex": _tex_screen_holo,
+				"uv_scale": Vector2(0.18, 0.50),
+				"uv_offset": Vector2(0.41, 0.05)}
+		"exterior_lights":
+			return {"tex": _tex_screen_holo,
+				"uv_scale": Vector2(0.18, 0.50),
+				"uv_offset": Vector2(0.41, 0.40)}
+	return {"tex": _tex_screen_planet,
+		"uv_scale": Vector2(1.0, 1.0),
+		"uv_offset": Vector2(0.0, 0.0)}
+
+func _spawn_scifi_crate(parent: Node3D, variant: int, scale: float = 1.0) -> Node3D:
+	# Instantiate the scifi_crate asset and parent it under `parent`.
+	# variant 0 = "crate", variant 1 = "crate_2". Frees the ground plane
+	# and the OTHER variant so only the desired crate renders.
+	var inst: Node = ScifiCrateScene.instantiate()
+	parent.add_child(inst)
+	if inst is Node3D:
+		(inst as Node3D).scale = Vector3(scale, scale, scale)
+	var to_free: Array = ["ground", "crate_2" if variant == 0 else "crate"]
+	for n_name in to_free:
+		var n: Node = inst.find_child(n_name, true, false)
+		if n: n.queue_free()
+	return inst as Node3D
+
+func _spawn_machine_part(parent: Node3D, variant: int, scale: float = 1.0) -> Node3D:
+	# Instantiate machine_parts.glb and keep only the named variant. The
+	# 8 spares share one texture so all variants render with the same
+	# PBR material — just different silhouettes.
+	var inst: Node = MachinePartsScene.instantiate()
+	parent.add_child(inst)
+	if inst is Node3D:
+		(inst as Node3D).scale = Vector3(scale, scale, scale)
+	var keep_name: String = MACHINE_PART_NAMES[variant % MACHINE_PART_NAMES.size()]
+	for n_name in MACHINE_PART_NAMES:
+		if n_name == keep_name: continue
+		var n: Node = inst.find_child(n_name, true, false)
+		if n: n.queue_free()
+	return inst as Node3D
+
+func _spawn_machinery_device(parent: Node3D, rusted: bool = true,
+		scale: float = 1.0) -> Node3D:
+	# Instantiate the machinery_device asset. Two variants — clean and
+	# rusted. Frees whichever the caller didn't want so we keep one
+	# mesh per call.
+	var inst: Node = MachineryDeviceScene.instantiate()
+	parent.add_child(inst)
+	if inst is Node3D:
+		(inst as Node3D).scale = Vector3(scale, scale, scale)
+	# Names from the gltf inventory: "device97" (clean) and
+	# "device97 rusted" (with a space) plus its underscore variant.
+	var to_free_name: String = "device97" if rusted else "device97 rusted"
+	var n: Node = inst.find_child(to_free_name, true, false)
+	if n: n.queue_free()
+	return inst as Node3D
+
+func _place_equipment_panel(pos: Vector3, addon_id: String,
+		addon_label: String, accent: Color) -> Area3D:
+	# Physical service panel — hold E to repair the subsystem. Distinct
+	# from the console (which opens the popup). Visually: small wall
+	# panel with a "service" amber LED + warning chevron.
+	var rep: Area3D = EquipmentRepairScript.new()
+	(rep as Object).set("addon_id", addon_id)
+	(rep as Object).set("addon_label", addon_label)
+	rep.sensor_radius = 0.95
+	rep.position = pos
+	_build_target.add_child(rep)
+	var body_mat := _hull_material(Color(0.10, 0.09, 0.08), 0.75, 0.30)
+	_box(Vector3(0, 0.50, 0), Vector3(0.45, 0.60, 0.18), body_mat, rep)
+	# Status chevron — small triangle painted in accent (off=accent,
+	# damaged=red). Just an emissive stripe for now.
+	var chev_mat := _emissive_material(Color(0.18, 0.12, 0.06),
+		Color(0.95, 0.62, 0.22), 1.4)
+	_box(Vector3(0, 0.70, 0.10), Vector3(0.30, 0.04, 0.02),
+		chev_mat, rep, false)
+	_box(Vector3(0, 0.30, 0.10), Vector3(0.30, 0.04, 0.02),
+		chev_mat, rep, false)
+	return rep
+
+func _place_subsystem_console(pos: Vector3, addon_id: String,
+		addon_label: String, accent: Color) -> Area3D:
+	# Floor-standing podium with a TILTED screen on top (not flat) so the
+	# screen face still reads as a monitor but its face normal has enough
+	# +Y component for the strict top-down camera to render the content.
+	#
+	# `pos` is the floor-level placement point; body sits on it.
+	var rep: Area3D = SubsystemRepairScript.new()
+	(rep as Object).set("addon_id", addon_id)
+	(rep as Object).set("addon_label", addon_label)
+	(rep as Object).set("accent", accent)
+	rep.sensor_radius = 1.1
+	rep.position = pos
+	_build_target.add_child(rep)
+	# Body — chest-high (0.9m tall), centered y=0.55 so base sits on floor.
+	var body_mat := _hull_material(Color(0.08, 0.10, 0.12), 0.55, 0.30)
+	_box(Vector3(0, 0.55, 0), Vector3(0.7, 0.90, 0.55), body_mat, rep)
+	# Screen material — UNSHADED so room lighting can't fog the screen
+	# (top-down ortho was washing it into a hazy gray). Texture is then
+	# rendered as-is. A modest emission pass on top adds the bloom cue.
+	var screen_tex: Texture2D = ConsoleScreens.get_texture(addon_id)
+	var screen_mat := StandardMaterial3D.new()
+	screen_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	screen_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	if screen_tex != null:
+		screen_mat.albedo_texture = screen_tex
+		screen_mat.albedo_color = Color(1.0, 1.0, 1.0)
+		screen_mat.emission_enabled = true
+		screen_mat.emission_texture = screen_tex
+		screen_mat.emission = Color(1.0, 1.0, 1.0)
+		screen_mat.emission_energy_multiplier = 0.35
+	else:
+		screen_mat.albedo_color = Color(0.05, 0.08, 0.10)
+		screen_mat.emission_enabled = true
+		screen_mat.emission = accent
+		screen_mat.emission_energy_multiplier = 0.6
+	# Bigger screen surface (0.95 × 0.55) so the texture content has
+	# enough rendered pixels to read at the orthographic camera scale.
+	# Less tilt (-22°) — the user found -38° too steep.
+	var screen_mi := MeshInstance3D.new()
+	var pmesh := PlaneMesh.new()
+	pmesh.size = Vector2(0.95, 0.55)
+	screen_mi.mesh = pmesh
+	screen_mi.material_override = screen_mat
+	screen_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# PlaneMesh face normal points +Y by default. Tilt -22° around X so
+	# the face leans slightly back; still mostly upright (monitor-like).
+	screen_mi.position = Vector3(0, 1.15, -0.02)
+	screen_mi.rotation = Vector3(deg_to_rad(-22.0), 0.0, 0.0)
+	rep.add_child(screen_mi)
+	# Accent rail across the body's front edge — preserves the
+	# per-subsystem color identity from straight overhead.
+	var rail_mat := _emissive_material(Color(0.03, 0.05, 0.07), accent, 1.4)
+	_box(Vector3(0, 1.005, 0.22), Vector3(0.7, 0.012, 0.04),
+		rail_mat, rep, false)
+	return rep
+
+func _scatter_part(pos: Vector3, variant: int, rot_y: float = 0.0,
+		scale: float = 0.35) -> void:
+	# Floor-scattered machine part — small loot cache giving 1 part. Eight
+	# silhouette variants for visual texture; placement uses random ground
+	# spots in the room.
+	var cache: Area3D = _make_loot_cache(pos, {"parts": 1}, "grab part", 0.55, 0.6)
+	var part_node: Node3D = _spawn_machine_part(cache, variant, scale)
+	if part_node:
+		(part_node as Node3D).rotation = Vector3(0, rot_y, 0)
+	# Faint amber dot on the floor next to the part — tiny "ready to pick
+	# up" cue. Dims to dark on loot (existing LootCache.emissive_to_dim).
+	var dot := _emissive_material(Color(0.16, 0.13, 0.08),
+		Color(0.95, 0.62, 0.22), 1.6)
+	_box(Vector3(0.18, 0.02, 0.18), Vector3(0.06, 0.01, 0.06),
+		dot, cache, false)
+	(cache as Object).set("emissive_to_dim", dot)
+
+func _make_loot_cache(pos: Vector3, contents: Dictionary, verb: String,
+		sensor_r: float = 0.9, hold_s: float = 1.0) -> Area3D:
+	# Spawn a LootCache Area3D parented to the current deck root. Callers
+	# add the visible mesh as a child of the returned cache and assign
+	# `cache.emissive_to_dim` to whichever StandardMaterial3D should fade.
+	var cache := LootCacheScript.new()
+	cache.contents = contents
+	cache.verb = verb
+	cache.label = verb
+	cache.hold_seconds = hold_s
+	cache.sensor_radius = sensor_r
+	cache.position = pos
+	_build_target.add_child(cache)
+	return cache
+
 func _box(pos: Vector3, size: Vector3, mat: Material, parent = null,
 		cast_shadow: bool = true) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
@@ -339,36 +600,10 @@ func _build_hull_exterior() -> void:
 	# Widened side belt: hull extends X>5 from Z=-3.5 through Z=4.5 so
 	# exterior edge lights have room outside the room footprint along the
 	# full beam (was only Z=-1 to 3.5 before — leaving dark zones).
-	var hull_outline := PackedVector2Array([
-		Vector2(0.0,  -8.6),   # bow tip
-		Vector2(1.4,  -8.0),
-		Vector2(2.8,  -7.0),
-		Vector2(4.2,  -5.4),
-		Vector2(5.3,  -3.5),   # forward right curve (widened)
-		Vector2(5.5,  -1.0),
-		Vector2(5.6,   1.4),   # side bulge right
-		Vector2(5.5,   3.5),
-		Vector2(5.0,   4.7),   # aft right shoulder (widened)
-		Vector2(4.4,   6.6),
-		Vector2(4.6,   8.4),   # engine pod right outer
-		Vector2(3.1,   9.1),
-		Vector2(1.4,   8.0),   # rear notch between pods (right)
-		Vector2(0.0,   8.3),
-		Vector2(-1.4,  8.0),   # rear notch between pods (left)
-		Vector2(-3.1,  9.1),
-		Vector2(-4.6,  8.4),   # engine pod left outer
-		Vector2(-4.4,  6.6),
-		Vector2(-5.0,  4.7),   # aft left shoulder (widened)
-		Vector2(-5.5,  3.5),
-		Vector2(-5.6,  1.4),   # side bulge left
-		Vector2(-5.5, -1.0),
-		Vector2(-5.3, -3.5),   # forward left curve (widened)
-		Vector2(-4.2, -5.4),
-		Vector2(-2.8, -7.0),
-		Vector2(-1.4, -8.0),
-	])
+	# Polygon comes from Data.HULL_OUTLINE — single source of truth so
+	# the shields popup can draw the same silhouette.
 	var hull_poly := CSGPolygon3D.new()
-	hull_poly.polygon = hull_outline
+	hull_poly.polygon = Data.HULL_OUTLINE
 	hull_poly.mode = CSGPolygon3D.MODE_DEPTH
 	hull_poly.depth = 0.18
 	hull_poly.material = hull_mat
@@ -911,29 +1146,41 @@ func _build_props() -> void:
 		var accent: Color = r["accent"]
 		match r["system"]:
 			"pilot":
-				# Console: arc of three panels
-				var screen_mat := _emissive_material(Color(0.05, 0.08, 0.10),
-					accent.lerp(Color(0.4, 0.85, 1.0), 0.3), 2.5)
+				# Console: housing + a real textured screen face. Uses the
+				# planet-orbit screen texture if available — the bridge is
+				# the only place "what's out there" reads diegetically.
 				var case_mat := _hull_material(Color(0.06, 0.07, 0.09), 0.4, 0.5)
 				_box(c + Vector3(0, 0.45, -1.6), Vector3(2.0, 0.9, 0.5), case_mat)
-				_box(c + Vector3(0, 0.85, -1.55), Vector3(1.8, 0.05, 0.4), screen_mat, self, false)
+				var bridge_screen := StandardMaterial3D.new()
+				bridge_screen.roughness = 0.15
+				bridge_screen.metallic = 0.05
+				bridge_screen.emission_enabled = true
+				if _tex_screen_planet != null:
+					bridge_screen.albedo_texture = _tex_screen_planet
+					bridge_screen.emission_texture = _tex_screen_planet
+					bridge_screen.emission = Color(0.55, 0.85, 1.0)
+					bridge_screen.emission_energy_multiplier = 2.2
+					bridge_screen.albedo_color = Color(0.85, 0.85, 0.85)
+				else:
+					bridge_screen.albedo_color = Color(0.05, 0.08, 0.10)
+					bridge_screen.emission = accent.lerp(Color(0.4, 0.85, 1.0), 0.3)
+					bridge_screen.emission_energy_multiplier = 2.5
+				# Flat-ish panel tilted slightly toward player on the console top.
+				_box(c + Vector3(0, 0.85, -1.55), Vector3(1.8, 0.05, 0.4),
+					bridge_screen, self, false)
 				# Pilot chair (just a tall box)
 				_box(c + Vector3(0, 0.5, 0.2), Vector3(0.6, 1.0, 0.6),
 					_hull_material(Color(0.10, 0.10, 0.12), 0.65, 0.2))
 			"engines":
-				# Reactor cylinder with strong amber emissive
-				var reactor_mat := _emissive_material(Color(0.06, 0.06, 0.08),
-					Color(1.0, 0.45, 0.15), 4.0)
-				var mi := MeshInstance3D.new()
-				var cm := CylinderMesh.new()
-				cm.top_radius = 0.6
-				cm.bottom_radius = 0.6
-				cm.height = 2.0
-				mi.mesh = cm
-				mi.material_override = reactor_mat
-				mi.position = c + Vector3(0, 1.0, 0)
-				add_child(mi)
-				# Bonus: add a point light at the reactor for hot glow
+				# Clean machinery_device variant — engineering's working
+				# drive, not yet rusted out.
+				var eng_drive := _spawn_machinery_device(_build_target, false, 0.6)
+				eng_drive.position = c + Vector3(0, 0.0, 0)
+				# Two scattered parts on the floor near the drive — looks
+				# like someone was mid-repair when things went wrong.
+				_scatter_part(c + Vector3(1.6, 0.0, 1.2), 0, 0.7)
+				_scatter_part(c + Vector3(-1.4, 0.0, 1.6), 1, -1.2)
+				# Hot amber glow point light — same volumetric anchor as before.
 				var rlight := OmniLight3D.new()
 				rlight.position = c + Vector3(0, 1.0, 0)
 				rlight.light_color = Color(1.0, 0.55, 0.22)
@@ -941,6 +1188,26 @@ func _build_props() -> void:
 				rlight.omni_range = 3.5
 				rlight.shadow_enabled = false
 				add_child(rlight)
+				# Tool rack along the wall — lootable, 2 parts.
+				var rack_mat := _hull_material(Color(0.16, 0.14, 0.11), 0.78, 0.25)
+				var rack_dot := _emissive_material(Color(0.16, 0.12, 0.06),
+					Color(0.95, 0.62, 0.22), 2.4)
+				var eng_rack: Area3D = _make_loot_cache(
+					c + Vector3(-1.6, 0.85, -0.4),
+					{"parts": 2}, "loot tool rack", 0.8)
+				_box(Vector3.ZERO, Vector3(0.18, 1.4, 0.5), rack_mat, eng_rack, false)
+				for ry in [-0.45, 0.0, 0.45]:
+					_box(Vector3(-0.10, ry, 0), Vector3(0.04, 0.08, 0.4),
+						rack_dot, eng_rack, false)
+				(eng_rack as Object).set("emissive_to_dim", rack_dot)
+				# Shields control podium — floor-standing, screen on top.
+				_place_subsystem_console(
+					c + Vector3(1.6, 0.0, -1.0),
+					"shields", "Shields", Color(0.55, 0.85, 1.0))
+				# Shields service panel — repair point (separate from console).
+				_place_equipment_panel(
+					c + Vector3(1.6, 0.0, -1.7),
+					"shields", "Shields", Color(0.55, 0.85, 1.0))
 			"medbay":
 				# Bunk + cold teal monitor
 				var bunk_mat := _hull_material(Color(0.10, 0.11, 0.13), 0.85, 0.05)
@@ -948,23 +1215,73 @@ func _build_props() -> void:
 				var pad_mat := _emissive_material(Color(0.10, 0.16, 0.18),
 					Color(0.40, 0.85, 0.90), 0.6)
 				_box(c + Vector3(0, 0.51, 1.6), Vector3(1.9, 0.04, 0.8), pad_mat, self, false)
-				# Vital monitor on wall
-				var mon_mat := _emissive_material(Color(0.05, 0.10, 0.12),
-					Color(0.40, 0.95, 0.85), 2.4)
+				# Vital monitor on wall — MonitorDisplay texture if loaded.
+				var mon_mat := StandardMaterial3D.new()
+				mon_mat.roughness = 0.18
+				mon_mat.metallic = 0.05
+				mon_mat.emission_enabled = true
+				if _tex_screen_monitor != null:
+					mon_mat.albedo_texture = _tex_screen_monitor
+					mon_mat.emission_texture = _tex_screen_monitor
+					mon_mat.emission = Color(0.55, 0.95, 0.85)
+					mon_mat.emission_energy_multiplier = 2.4
+					mon_mat.albedo_color = Color(0.85, 0.85, 0.85)
+				else:
+					mon_mat.albedo_color = Color(0.05, 0.10, 0.12)
+					mon_mat.emission = Color(0.40, 0.95, 0.85)
+					mon_mat.emission_energy_multiplier = 2.4
 				_box(c + Vector3(-1.6, 1.6, 1.6), Vector3(0.05, 0.6, 0.8), mon_mat, self, false)
+				# Self-patch interactable hovering at the bunk — costs 1
+				# medbay supply, fully restores crew_hp. Player must walk
+				# back to medbay to heal (no in-field self-stim).
+				var bunk_patch: Area3D = SelfPatchScript.new()
+				bunk_patch.sensor_radius = 1.0
+				bunk_patch.position = c + Vector3(0, 0.55, 1.6)
+				_build_target.add_child(bunk_patch)
+				# Medical cabinet on the wall — lootable, 2 medbay supplies.
+				# Green_med tint per the medbay accent family.
+				var med_cab_body := _hull_material(Color(0.10, 0.13, 0.12), 0.6, 0.30)
+				var med_cab_strip := _emissive_material(Color(0.08, 0.16, 0.14),
+					Color(0.55, 0.95, 0.85), 2.0)
+				var med_cab: Area3D = _make_loot_cache(
+					c + Vector3(1.6, 1.3, 1.4),
+					{"medbay": 2}, "loot med cabinet", 0.7)
+				_box(Vector3.ZERO, Vector3(0.10, 0.6, 0.5), med_cab_body, med_cab, false)
+				_box(Vector3(-0.06, 0, 0), Vector3(0.02, 0.5, 0.4), med_cab_strip, med_cab, false)
+				(med_cab as Object).set("emissive_to_dim", med_cab_strip)
 			"weapons":
 				# Workbench + scattered crate
 				var bench_mat := _hull_material(Color(0.09, 0.09, 0.10), 0.65, 0.4)
 				_box(c + Vector3(0, 0.5, -1.6), Vector3(2.0, 0.6, 0.7), bench_mat)
 				# Toolbar with red status lights
+				# (Style note: these are diegetic nav-style indicators on the
+				# bench, not threat alarms — the workshop accent palette
+				# already leans amber_hot / rust, which is the right read.)
 				var led_mat := _emissive_material(Color(0.15, 0.05, 0.05),
 					Color(1.0, 0.30, 0.20), 3.0)
 				for ix in [-0.8, -0.4, 0.0, 0.4, 0.8]:
 					_box(c + Vector3(ix, 0.85, -1.65),
 						Vector3(0.08, 0.08, 0.04), led_mat, null, false)
-				# Crate
+				# Toolbox (lootable: 2 parts, 1 scrap) — sits on the bench.
+				var tb_cache: Area3D = _make_loot_cache(
+					c + Vector3(0.7, 0.92, -1.6),
+					{"parts": 2, "scrap": 1}, "loot toolbox", 0.7)
+				var tb_body_mat := _hull_material(Color(0.16, 0.12, 0.07), 0.7, 0.30)
+				var tb_strip_mat := _emissive_material(Color(0.18, 0.12, 0.06),
+					Color(0.95, 0.62, 0.22), 2.2)
+				_box(Vector3.ZERO, Vector3(0.55, 0.18, 0.32), tb_body_mat, tb_cache, false)
+				_box(Vector3(0, 0.10, 0), Vector3(0.50, 0.04, 0.28), tb_strip_mat, tb_cache, false)
+				(tb_cache as Object).set("emissive_to_dim", tb_strip_mat)
+				# Loose crate (lootable: 1 part).
 				var crate_mat := _hull_material(Color(0.12, 0.10, 0.08), 0.85, 0.1)
-				_box(c + Vector3(1.2, 0.4, 1.2), Vector3(0.7, 0.8, 0.7), crate_mat)
+				var w_crate_cache: Area3D = _make_loot_cache(
+					c + Vector3(1.2, 0.4, 1.2),
+					{"parts": 1}, "loot crate", 0.7)
+				_box(Vector3.ZERO, Vector3(0.7, 0.8, 0.7), crate_mat, w_crate_cache)
+				var w_crate_dot := _emissive_material(Color(0.12, 0.10, 0.08),
+					Color(0.85, 0.55, 0.20), 1.5)
+				_box(Vector3(0, 0.42, 0), Vector3(0.18, 0.04, 0.18), w_crate_dot, w_crate_cache, false)
+				(w_crate_cache as Object).set("emissive_to_dim", w_crate_dot)
 			"quarters":
 				# Two side-by-side bunks (sleeping)
 				var bunk_mat := _hull_material(Color(0.10, 0.11, 0.13), 0.85, 0.05)
@@ -978,26 +1295,37 @@ func _build_props() -> void:
 					Vector3(0.85, 0.04, 1.7), pad_mat, null, false)
 				_box(c + Vector3(0.7, 0.51, -1.5),
 					Vector3(0.85, 0.04, 1.7), pad_mat, null, false)
-				# Locker on the back wall
+				# Personal lockers (two, lootable). Crew's pockets — small
+				# scrap and a private medbay stash each.
 				var locker_mat := _hull_material(Color(0.18, 0.14, 0.10), 0.75, 0.25)
-				_box(c + Vector3(0, 0.7, 1.5),
-					Vector3(2.0, 1.4, 0.3), locker_mat)
+				var locker_strip_a := _emissive_material(Color(0.18, 0.14, 0.10),
+					Color(0.95, 0.62, 0.32), 1.8)
+				var locker_strip_b := _emissive_material(Color(0.18, 0.14, 0.10),
+					Color(0.95, 0.62, 0.32), 1.8)
+				var locker_a: Area3D = _make_loot_cache(
+					c + Vector3(-0.45, 0.7, 1.5),
+					{"scrap": 1, "medbay": 1}, "loot locker", 0.7)
+				_box(Vector3.ZERO, Vector3(0.9, 1.4, 0.3), locker_mat, locker_a)
+				_box(Vector3(0, 0.55, 0.16), Vector3(0.78, 0.04, 0.04),
+					locker_strip_a, locker_a, false)
+				(locker_a as Object).set("emissive_to_dim", locker_strip_a)
+				var locker_b: Area3D = _make_loot_cache(
+					c + Vector3(0.45, 0.7, 1.5),
+					{"scrap": 1, "medbay": 1}, "loot locker", 0.7)
+				_box(Vector3.ZERO, Vector3(0.9, 1.4, 0.3), locker_mat, locker_b)
+				_box(Vector3(0, 0.55, 0.16), Vector3(0.78, 0.04, 0.04),
+					locker_strip_b, locker_b, false)
+				(locker_b as Object).set("emissive_to_dim", locker_strip_b)
 			"power":
-				# Large central reactor pillar — bigger than engines version,
-				# strong amber-red emissive.
-				var reactor_mat := _emissive_material(Color(0.06, 0.04, 0.03),
-					Color(1.0, 0.40, 0.15), 5.0)
-				var pillar := MeshInstance3D.new()
-				var pm := CylinderMesh.new()
-				pm.top_radius = 0.85
-				pm.bottom_radius = 0.85
-				pm.height = 2.4
-				pm.rings = 4
-				pillar.mesh = pm
-				pillar.material_override = reactor_mat
-				pillar.position = c + Vector3(0, 1.2, 0)
-				_build_target.add_child(pillar)
-				# Hot point light at the reactor
+				# Rusted machinery_device — bigger scale than engineering.
+				# The dying hauler's main reactor reads as run-down per the
+				# style guide's salvage/weathering family.
+				var reactor_drive := _spawn_machinery_device(_build_target, true, 0.85)
+				reactor_drive.position = c + Vector3(0, 0.0, 0)
+				# Scattered parts — the reactor's been bleeding components.
+				_scatter_part(c + Vector3(1.5, 0.0, -1.4), 2, 0.4)
+				_scatter_part(c + Vector3(-1.6, 0.0, 1.4), 3, 2.1)
+				# Hot point light — at reactor center.
 				var rl := OmniLight3D.new()
 				rl.position = c + Vector3(0, 1.2, 0)
 				rl.light_color = Color(1.0, 0.40, 0.15)
@@ -1005,20 +1333,104 @@ func _build_props() -> void:
 				rl.omni_range = 4.0
 				rl.shadow_enabled = false
 				_build_target.add_child(rl)
+				# Spare fuel canister — lootable, 1 fuel.
+				var can_body := _hull_material(Color(0.12, 0.09, 0.07), 0.7, 0.35)
+				var can_stripe := _emissive_material(Color(0.18, 0.10, 0.04),
+					Color(0.95, 0.55, 0.18), 2.6)
+				var fuel_cache: Area3D = _make_loot_cache(
+					c + Vector3(1.5, 0.45, 1.5),
+					{"fuel": 1}, "loot fuel can", 0.7)
+				var can_mi := MeshInstance3D.new()
+				var can_mesh := CylinderMesh.new()
+				can_mesh.top_radius = 0.20
+				can_mesh.bottom_radius = 0.20
+				can_mesh.height = 0.85
+				can_mi.mesh = can_mesh
+				can_mi.material_override = can_body
+				fuel_cache.add_child(can_mi)
+				_box(Vector3(0, 0.10, 0.20), Vector3(0.34, 0.10, 0.02),
+					can_stripe, fuel_cache, false)
+				(fuel_cache as Object).set("emissive_to_dim", can_stripe)
+				# Unified lighting podium — controls BOTH interior + exterior
+				# circuits from one screen. Per-room INT toggles and EXT
+				# nav segments live inside the popup.
+				_place_subsystem_console(
+					c + Vector3(-1.6, 0.0, 0.0),
+					"lights", "Lighting",
+					Color(0.92, 0.82, 0.50))
+				_place_equipment_panel(
+					c + Vector3(1.7, 0.0, 0.0),
+					"lights", "Lighting",
+					Color(0.92, 0.82, 0.50))
+			"oxygen":
+				# Filter cabinet wall-mounted, green_med tint. Lootable —
+				# 1 medbay (a respirator kit) + 1 part (spare filter).
+				var oxy_body := _hull_material(Color(0.10, 0.14, 0.12), 0.65, 0.30)
+				var oxy_strip := _emissive_material(Color(0.08, 0.16, 0.14),
+					Color(0.55, 0.95, 0.85), 2.0)
+				var oxy_cab: Area3D = _make_loot_cache(
+					c + Vector3(-1.6, 1.0, -0.6),
+					{"medbay": 1, "parts": 1}, "loot filter cabinet", 0.8)
+				_box(Vector3.ZERO, Vector3(0.10, 0.8, 0.6), oxy_body, oxy_cab, false)
+				_box(Vector3(0.06, 0, 0), Vector3(0.02, 0.7, 0.5), oxy_strip, oxy_cab, false)
+				(oxy_cab as Object).set("emissive_to_dim", oxy_strip)
+				# Recycler housing on the floor — non-lootable visual anchor,
+				# also where the SubsystemRepair node will live (Unit 6).
+				var housing_mat := _hull_material(Color(0.12, 0.15, 0.14), 0.6, 0.35)
+				_box(c + Vector3(0, 0.5, 1.5), Vector3(1.2, 1.0, 0.7), housing_mat)
+				var vent_mat := _emissive_material(Color(0.06, 0.12, 0.10),
+					Color(0.50, 0.90, 0.80), 0.8)
+				_box(c + Vector3(0, 0.92, 1.5), Vector3(1.0, 0.04, 0.55),
+					vent_mat, null, false)
+				# Two podiums flanking the recycler housing — life_support
+				# (heating, pressure) and o2_recycler (atmo scrub).
+				_place_subsystem_console(
+					c + Vector3(-1.5, 0.0, 0.6),
+					"life_support", "life support",
+					Color(0.55, 0.95, 0.85))
+				_place_subsystem_console(
+					c + Vector3(1.5, 0.0, 0.6),
+					"o2_recycler", "o2 recycler",
+					Color(0.55, 0.95, 0.85))
+				# Service panels — back wall of the room.
+				_place_equipment_panel(
+					c + Vector3(-1.5, 0.0, -1.7),
+					"life_support", "life support",
+					Color(0.55, 0.95, 0.85))
+				_place_equipment_panel(
+					c + Vector3(1.5, 0.0, -1.7),
+					"o2_recycler", "o2 recycler",
+					Color(0.55, 0.95, 0.85))
 			"cargo":
-				# Stack of crates in a 2x2 arrangement
-				var crate_a := _hull_material(Color(0.18, 0.16, 0.14), 0.85, 0.1)
-				var crate_b := _hull_material(Color(0.14, 0.13, 0.11), 0.85, 0.1)
-				for cx_off in [-0.7, 0.7]:
-					for cz_off in [-0.7, 0.7]:
-						var cmat: Material = crate_a if ((cx_off + cz_off) > 0) else crate_b
-						_box(c + Vector3(cx_off, 0.4, cz_off),
-							Vector3(1.0, 0.8, 1.0), cmat)
-				# Strap detail (amber band on top)
-				var strap_mat := _emissive_material(Color(0.20, 0.16, 0.10),
-					Color(0.85, 0.55, 0.20), 0.5)
-				_box(c + Vector3(0, 0.82, 0), Vector3(2.2, 0.04, 0.10),
-					strap_mat, null, false)
+				# Scattered parts in the corner — overflow from spilled crates.
+				_scatter_part(c + Vector3(1.7, 0.0, -1.7), 4, -0.5)
+				_scatter_part(c + Vector3(-1.7, 0.0, -1.5), 5, 1.8)
+				# 2x2 stack of lootable scifi crates (real PBR meshes).
+				# Alternating between the crate / crate_2 variants from the
+				# asset so the cargo bay isn't four identical boxes.
+				var crate_contents := [
+					{"scrap": 2},
+					{"scrap": 1},
+					{"parts": 1},
+					{"fuel": 1},
+				]
+				const CRATE_SCALE := 0.55
+				var ci: int = 0
+				for cx_off in [-0.8, 0.8]:
+					for cz_off in [-0.8, 0.8]:
+						var cargo_cache: Area3D = _make_loot_cache(
+							c + Vector3(cx_off, 0.0, cz_off),
+							crate_contents[ci], "loot crate", 0.85)
+						_spawn_scifi_crate(cargo_cache, ci % 2, CRATE_SCALE)
+						# Small amber LED on top — diegetic "ready to loot"
+						# indicator. Dims to dark on completion via the
+						# LootCache.emissive_to_dim hook.
+						var cdot := _emissive_material(Color(0.16, 0.13, 0.08),
+							Color(0.95, 0.62, 0.22), 2.2)
+						_box(Vector3(0, 0.85, 0), Vector3(0.12, 0.03, 0.12),
+							cdot, cargo_cache, false)
+						(cargo_cache as Object).set("emissive_to_dim", cdot)
+						ci += 1
 
 func _build_doors(door_specs: Array = []) -> void:
 	# Each door is a Node3D containing two half-slabs that slide apart when
@@ -1101,6 +1513,13 @@ func _build_doors(door_specs: Array = []) -> void:
 			"trim_mat": trim_mat,   # so we can update the LED color
 		})
 		_update_door_health_visual(doors[doors.size() - 1])
+		# DoorRepair Interactable — sits at the door, sensor reaches into
+		# both adjacent rooms so the player can be on either side.
+		var d_repair: Area3D = DoorRepairScript.new()
+		d_repair.sensor_radius = 1.2
+		(d_repair as Object).set("ship", self)
+		(d_repair as Object).set("door_idx", idx)
+		door_root.add_child(d_repair)
 		# Update room graph
 		if not room_graph.has(spec["a"]): room_graph[spec["a"]] = []
 		if not room_graph.has(spec["b"]): room_graph[spec["b"]] = []
@@ -1325,7 +1744,15 @@ func _apply_deck_collision(deck_idx: int, active: bool) -> void:
 	_set_collision_recursive(_decks[deck_idx]["root"], active)
 
 func _set_collision_recursive(node: Node, active: bool) -> void:
-	if node is CollisionObject3D:
+	if node is Area3D:
+		# Sensor area (e.g. Interactable). Don't touch its configured
+		# collision_layer / mask — that would break the InteractableScript
+		# layer assignment. Just gate detectability via monitorable so a
+		# hidden deck's caches don't drive the prompt.
+		(node as Area3D).monitorable = active
+	elif node is CollisionObject3D:
+		# Physical blockers (walls, door slabs) — toggle them so an inactive
+		# deck doesn't keep blocking the crew through the floor.
 		var co: CollisionObject3D = node
 		co.collision_layer = 1 if active else 0
 		co.collision_mask = 1 if active else 0
@@ -1521,9 +1948,15 @@ func _door_hp_energy(d: Dictionary) -> float:
 
 func _apply_stable_lighting(delta: float) -> void:
 	if interior_lights_on:
-		for l in ambient_lights:
-			l.light_energy = lerp(l.light_energy,
-				INTERIOR_NOMINAL_ENERGY, delta * 6.0)
+		# Per-room target scaled by that room's O2 + per-room enable flag
+		# (toggled from the interior_lights console popup).
+		for r in rooms_built:
+			var o2: float = float(ShipState.room_o2.get(r["id"], 1.0))
+			var dim: float = lerpf(0.35, 1.0, o2)
+			var on: bool = ShipState.is_room_light_enabled(r["id"])
+			var target: float = INTERIOR_NOMINAL_ENERGY * dim if on else 0.0
+			r["light"].light_energy = lerp(r["light"].light_energy,
+				target, delta * 6.0)
 	if exterior_lights_on:
 		for omni in edge_omnis:
 			omni.light_energy = lerp(omni.light_energy,
@@ -1538,12 +1971,18 @@ func _apply_strained_lighting(delta: float, chaos: float) -> void:
 	# Mostly on with brief dropouts.
 	var per_sec: float = chaos * chaos * 5.0
 	if interior_lights_on:
-		for l in ambient_lights:
-			if randf() < per_sec * delta:
+		for r in rooms_built:
+			var l: OmniLight3D = r["light"]
+			var on: bool = ShipState.is_room_light_enabled(r["id"])
+			if not on:
+				l.light_energy = lerp(l.light_energy, 0.0, delta * 12.0)
+			elif randf() < per_sec * delta:
 				l.light_energy = randf_range(0.0, 0.6)
 			else:
+				var o2: float = float(ShipState.room_o2.get(r["id"], 1.0))
+				var dim: float = lerpf(0.35, 1.0, o2)
 				l.light_energy = lerp(l.light_energy,
-					INTERIOR_NOMINAL_ENERGY, delta * 12.0)
+					INTERIOR_NOMINAL_ENERGY * dim, delta * 12.0)
 	if exterior_lights_on:
 		var ext_per_sec: float = chaos * chaos * 6.5
 		for omni in edge_omnis:
@@ -1568,9 +2007,12 @@ func _apply_critical_lighting(delta: float) -> void:
 	# door LEDs). After each burst, the light decays hard back to 0.
 	# Players should see only fleeting glimpses of the ship + its contents.
 	if interior_lights_on:
-		for l in ambient_lights:
+		for r in rooms_built:
+			var l: OmniLight3D = r["light"]
+			var o2: float = float(ShipState.room_o2.get(r["id"], 1.0))
+			var dim: float = lerpf(0.35, 1.0, o2)
 			if randf() < 0.5 * delta * 60.0 / max(60.0, 1.0):  # ~0.5/sec
-				l.light_energy = randf_range(2.5, 5.0)
+				l.light_energy = randf_range(2.5, 5.0) * dim
 			else:
 				l.light_energy = max(0.0, l.light_energy - delta * 28.0)
 	if exterior_lights_on:

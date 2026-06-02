@@ -15,6 +15,9 @@ config/icon="res://icon.svg"
 GameState="*res://scripts/GameState.gd"
 Data="*res://scripts/Data.gd"
 PowerManager="*res://scripts/PowerManager.gd"
+Resources="*res://scripts/Resources.gd"
+ShipState="*res://scripts/ShipState.gd"
+ConsoleScreens="*res://scripts/ConsoleScreens.gd"
 
 [display]
 
