@@ -6,6 +6,23 @@ const ROOM_SIZE := 5.0
 const WALL_HEIGHT := 3.0
 const WALL_THICKNESS := 0.3
 
+# Per-room-system list of equipment offsets (from room center). These are
+# the positions where a flamethrower hit can ignite a fire — consoles,
+# machinery, beds — physical objects that would actually catch flame.
+# Loot caches (lockers, crates, cabinets) are intentionally excluded;
+# they're not power-bearing or fuel-rich. Y is ignored for proximity
+# (top-down view); it's set to 0 by convention here.
+const EQUIPMENT_OFFSETS := {
+	"pilot":   [Vector3(0, 0, -1.6), Vector3(0, 0, 0.2)],
+	"medbay":  [Vector3(0, 0, 1.6), Vector3(-1.6, 0, 1.6)],
+	"weapons": [Vector3(0, 0, -1.6), Vector3(0.7, 0, -1.6)],
+	"quarters":[Vector3(-0.7, 0, -1.5), Vector3(0.7, 0, -1.5)],
+	"engines": [Vector3(0, 0, 0), Vector3(1.6, 0, -1.0), Vector3(-1.6, 0, -0.4)],
+	"power":   [Vector3(0, 0, 0), Vector3(-1.6, 0, 0)],
+	"oxygen":  [Vector3(0, 0, 1.5), Vector3(-1.5, 0, 0.6), Vector3(1.5, 0, 0.6)],
+	"cargo":   [Vector3(0, 0, 0)],
+}
+
 # Hull silhouette (top-down). Single source of truth — Ship.gd's
 # _build_hull_exterior reads this, and the shields popup uses the same
 # polygon to draw the real ship in the readout. Units are meters in

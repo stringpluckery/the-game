@@ -28,6 +28,12 @@ var _viewports: Dictionary = {}  # addon_id -> SubViewport
 var _renderers: Dictionary = {}  # addon_id -> Control (renderer)
 
 func _ready() -> void:
+	# Run while the tree is paused — the ConsolePopup pauses the world,
+	# but the in-world screen content shown in the popup needs to keep
+	# animating (ECG sweep, scrolling waveforms, scanlines, REC blink).
+	# ALWAYS on this autoload propagates to every child viewport and
+	# renderer Control beneath it.
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	for id in ADDON_IDS:
 		_build_viewport(id)
 	# Listen for state changes so the textures stay live.

@@ -24,7 +24,7 @@ signal interact_cancelled(actor: Node3D)
 @export var tick_seconds: float = 0.0
 @export var cost_resource: String = ""
 @export var cost_amount: int = 0
-@export var sensor_radius: float = 0.9
+@export var sensor_radius: float = 0.125
 
 func _ready() -> void:
 	collision_layer = INTERACTABLE_LAYER

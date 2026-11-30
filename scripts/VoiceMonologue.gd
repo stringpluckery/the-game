@@ -40,6 +40,22 @@ const TRIGGER_CHANCE := {
 	"ash_interact":   1.0,
 	"ai_speaks":      0.70,
 	"repair_complete":0.80,
+	# Damage / suffering reactions. These bypass suppression so the dude
+	# can't stealth through a stab silently — bypass logic is in trigger().
+	"pain_hit":       1.0,   # bullet / melee / explosion (sharp damage)
+	"pain_burn":      0.45,  # fire / smoke damage (chokier, lower volume)
+	"pain_critical":  1.0,   # hp dropped below critical band
+	"o2_gasp":        1.0,   # O2 dipped below the alert threshold
+	"o2_choke":       1.0,   # O2 in critical band — full panic
+	"leak_started":   1.0,   # hull leak began in player's current room
+}
+
+# These triggers fire even while voice is _suppressed (hiding). You can't
+# silently get stabbed.
+const SUPPRESSION_BYPASS := {
+	"pain_hit":      true,
+	"pain_critical": true,
+	"o2_choke":      true,
 }
 
 # Per-trigger cooldown so the same event spam can't double-fire.
@@ -52,6 +68,9 @@ var _trigger_cooldown: Dictionary = {}  # event → seconds remaining
 var _player: AudioStreamPlayer = null
 var _tier: String = TIER_WORN
 var _suppressed: bool = false
+# Set permanently on death — no more sound ever, current line cut off.
+# Distinct from _suppressed (hide state, recoverable).
+var _silenced_permanent: bool = false
 var _unprompted_timer: float = 0.0
 
 func _ready() -> void:
@@ -93,10 +112,11 @@ func _load_mp3_raw(path: String) -> AudioStreamMP3:
 
 func _process(delta: float) -> void:
 	if get_tree().paused: return
+	if _silenced_permanent: return
 	# Decay cooldowns regardless of suppression so they don't pile up.
 	for ev in _trigger_cooldown.keys():
 		_trigger_cooldown[ev] = max(0.0, _trigger_cooldown[ev] - delta)
-	if _suppressed: return
+	if _suppressed and _tier != TIER_BROKEN: return
 	if _tier == TIER_CLEAN: return
 	_unprompted_timer -= delta
 	if _unprompted_timer <= 0.0:
@@ -116,13 +136,30 @@ func get_tier() -> String:
 
 func set_suppressed(s: bool) -> void:
 	# Set true while the player is in a stealth/hide state — the dude holds
-	# his breath instead of muttering and giving himself away.
+	# his breath instead of muttering and giving himself away. At TIER_BROKEN
+	# the dude is too far gone to keep quiet, so suppression is ignored
+	# (handled in trigger()).
 	_suppressed = s
 
+func silence_immediately() -> void:
+	# Hard kill. Stops any in-flight line on the same frame and bars all
+	# future triggers. Used by Combat.gd's _trigger_death so the voice
+	# cuts off as the crew dies — no half-finished line trailing out.
+	_silenced_permanent = true
+	_suppressed = true
+	if _player != null:
+		_player.stop()
+
 func trigger(event: String) -> void:
-	if _suppressed: return
+	if _silenced_permanent: return
 	if get_tree().paused: return
 	if _tier == TIER_CLEAN: return
+	# Suppression (hiding from intruders) blocks most triggers. Severe
+	# damage / O2-choke bypass it — you scream when something stabs you.
+	# At TIER_BROKEN suppression is ignored entirely (too far gone to
+	# stay quiet).
+	if _suppressed and _tier != TIER_BROKEN and not SUPPRESSION_BYPASS.get(event, false):
+		return
 	# Probability gate so frequent events (gun_fire) don't fire every time.
 	var chance: float = TRIGGER_CHANCE.get(event, 1.0)
 	if randf() > chance: return

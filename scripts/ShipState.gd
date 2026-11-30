@@ -25,11 +25,41 @@ const O2_CRITICAL := 0.20
 const HEAT_PASSIVE_DRAIN := 0.002
 
 # Fire / smoke simulation tunables.
-const FIRE_O2_DRAIN := 0.18       # per second per unit fire intensity
-const SMOKE_GEN_RATE := 0.18      # per second smoke produced per fire unit
-const SMOKE_DISSIPATE := 0.025    # per second smoke decay when no fire
-const SMOKE_DAMAGE_RATE := 0.06   # crew hp per second per unit smoke
-const FIRE_STARVE_O2 := 0.03      # fire goes out when room O2 drops below this
+#
+# Grounded in the deck geometry: each room is 5m x 5m floor with a deck
+# height of ~2.5m → ~62 m³ sealed volume holding ~13 m³ (≈17 kg) of O₂ at
+# standard atmosphere. Real interior fires (paneling, fabrics, polymers)
+# burn around 100–200 kW once involved and self-extinguish when absolute
+# O₂ drops below ~14–16% — i.e. ~0.65 on our normalized 0..1 scale where
+# 1.0 = standard atmosphere. With those numbers a fully engulfed sealed
+# room burns itself out in roughly 3 minutes. Values below are scaled to
+# that target — fast enough to play, slow enough that closing a door is a
+# real survival decision.
+const FIRE_O2_DRAIN := 0.002      # /s per unit fire — sealed room burns out in ~3 min at peak
+const SMOKE_GEN_RATE := 0.025     # /s per unit fire — engulfed room fills with smoke in ~40 s
+# Smoke leaves rooms ONLY through these three mechanisms — never via
+# unconditional decay. A sealed room with no fire stays smoky until you
+# vent it.
+const SMOKE_LEAK_VENT := 0.18     # /s smoke pulled out per active leak (vacuum)
+const SMOKE_RECYCLE_VENT := 0.020 # /s smoke filtered out per room when recycler runs
+const SMOKE_DAMAGE_RATE := 0.020  # crew hp /s per unit smoke above threshold
+const SMOKE_DAMAGE_THRESHOLD := 0.30  # below this, smoke is unpleasant but not lethal
+const SMOKE_DOOR_FLOW := 0.25     # /s per door-open smoke delta (spreads room→room)
+const FIRE_STARVE_O2 := 0.65      # fire dies at ~14% absolute O₂ — real combustion threshold
+# How quickly a lit room ramps up by itself (catching nearby surfaces on
+# fire, growing toward fully engulfed). Scaled by available O2 — once the
+# room starts running out of air, growth stalls before extinguish.
+const FIRE_GROW_RATE := 0.015     # /s — ignition seed grows to full burn in ~60 s
+# Inter-room spread. Hot rooms project heat into neighbors through open
+# doors; heat accumulates per neighbor and ignites at FIRE_SPREAD_HEAT.
+# Tuned so a fully developed fire (1.0) jumps to a neighbor in ~2 minutes
+# of open-door exposure; a half-burning fire takes much longer. Closed
+# doors block transfer outright (no spread, no smoke, no O₂ flow).
+const FIRE_SPREAD_MIN := 0.50      # source intensity required to project heat
+const FIRE_SPREAD_HEAT := 6.0      # accumulated exposure that ignites neighbor
+const FIRE_SPREAD_RATE := 0.10     # heat/sec at full source + fully-open door
+const FIRE_SPREAD_DECAY := 0.30    # heat/sec decay when no qualifying source
+const FIRE_SPREAD_SEED := 0.10     # initial intensity for a freshly-spread fire
 
 var room_o2: Dictionary = {}      # room_id -> 0..1
 var room_temp: Dictionary = {}    # room_id -> 0..1 (1 = warm)
@@ -43,30 +73,38 @@ var room_lights_enabled: Dictionary = {}
 # and generates smoke; smoke damages crew + dissipates when fire is out.
 var room_fire: Dictionary = {}
 var room_smoke: Dictionary = {}
+# Per-room "heat exposure" from neighboring burning rooms. Accumulates each
+# frame while an adjacent fire is hot AND the connecting door is open. When
+# heat[id] crosses FIRE_SPREAD_HEAT, the room ignites and heat resets.
+var _fire_spread_heat: Dictionary = {}
 
 # -- SHIELDS --
-# 4 quadrants around the ship. Each can be independently on/off; the
-# whole ring is rotatable so the player aligns coverage to threats.
-# Each active quadrant has a charge bank — incoming hits decrement it.
-# At charge=0 the quadrant is OFFLINE and further hits pass through to
-# whatever is behind. Recharges over time when the quadrant has < max.
-# Shields subsystem HP (in subsystem_hp["shields"]) is NOT damaged by
-# depleted shields — that's separate (intruder fire at the equipment).
-const SHIELDS_QUADRANT_COUNT := 4
-# 4 tiers, lowest is OFF. OFF means no power draw, no protection at all
-# (charges can't recharge above 0, hits never absorb). LOW/MED/HIGH
-# unlock via upgrades; OFF is always available.
+# Single shield bubble (no quadrants). Tier determines how many hits it
+# absorbs before going down. When it hits 0, the bubble drops; recharge
+# brings it back +1 charge every SHIELDS_RECHARGE_S seconds up to tier max.
+const SHIELDS_QUADRANT_COUNT := 4   # legacy const, kept for any external import
 const SHIELDS_LEVEL_NAMES := ["OFF", "LOW", "MED", "HIGH"]
-const SHIELDS_LEVEL_KW := [0.0, 1.5, 2.5, 3.5]    # per active quadrant
-const SHIELDS_LEVEL_MAX_CHARGE := [0, 1, 2, 3]    # hits absorbed per quad
-const SHIELDS_RECHARGE_S := 4.0                   # seconds per +1 charge
+const SHIELDS_LEVEL_KW := [0.0, 1.5, 2.5, 3.5]    # total power draw at tier
+const SHIELDS_LEVEL_MAX_CHARGE := [0, 1, 2, 3]    # hits absorbed before drop
+const SHIELDS_RECHARGE_S := 1.5                   # seconds per +1 charge
 
 var shields_power_level: int = 0           # current index into SHIELDS_LEVEL_*
 var shields_power_level_unlocked: int = 0  # highest tier the player has unlocked
-var shields_rotation_rad: float = 0.0      # 0 = quadrant 0 centered at +Z (FWD)
+var shields_charge: int = 1                # current single-shield charge
+var _shields_recharge_t: float = 0.0       # accumulator toward next +1
+# Legacy quadrant-shaped views over shields_charge — kept so the older
+# ShieldModeHud / ShieldsPanel / ShieldBubble code that reads
+# shields_quadrant_on / shields_quadrant_charge continues to work
+# without modification. _sync_legacy() rewrites them whenever the
+# single charge changes.
+var shields_rotation_rad: float = 0.0      # unused now (single shield, no rotation)
 var shields_quadrant_on: Array = [true, true, true, true]
 var shields_quadrant_charge: Array = [1, 1, 1, 1]
-var _shields_recharge_t: Array = [0.0, 0.0, 0.0, 0.0]
+
+func _sync_legacy_quadrants() -> void:
+	for i in range(4):
+		shields_quadrant_charge[i] = shields_charge
+		shields_quadrant_on[i] = true
 
 # Reference set by Combat.gd so the O2 sim can poll active leaks per-frame.
 var combat: Node = null
@@ -85,15 +123,15 @@ func init_rooms(room_ids: Array) -> void:
 		room_lights_enabled[id] = true
 		room_fire[id] = 0.0
 		room_smoke[id] = 0.0
+		_fire_spread_heat[id] = 0.0
 	# Initialize: start with LOW (tier 1) unlocked. Tier 0 (OFF) is
 	# always available. MED and HIGH need upgrades.
 	shields_power_level = 1
 	shields_power_level_unlocked = 1
 	shields_rotation_rad = 0.0
-	shields_quadrant_on = [true, true, true, true]
-	var mx: int = shields_max_charge()
-	shields_quadrant_charge = [mx, mx, mx, mx]
-	_shields_recharge_t = [0.0, 0.0, 0.0, 0.0]
+	shields_charge = shields_max_charge()
+	_shields_recharge_t = 0.0
+	_sync_legacy_quadrants()
 	shields_changed.emit()
 
 func set_room_light(room_id: String, enabled: bool) -> void:
@@ -125,6 +163,12 @@ func get_room_fire(room_id: String) -> float:
 	return float(room_fire.get(room_id, 0.0))
 
 func get_room_smoke(room_id: String) -> float:
+	# Authoritative smoke value comes from SmokeGrid (cellular sim).
+	# Falls back to the local dict if SmokeGrid hasn't built yet — that
+	# only happens during very early init before init_for_ship() runs.
+	var sg = get_node_or_null("/root/SmokeGrid")
+	if sg != null and sg.has_method("room_smoke_avg"):
+		return float(sg.room_smoke_avg(room_id))
 	return float(room_smoke.get(room_id, 0.0))
 
 # ---- Composite IDs ----
@@ -170,14 +214,12 @@ func shields_max_charge() -> int:
 		SHIELDS_LEVEL_MAX_CHARGE.size() - 1)]
 
 func shields_active_count() -> int:
-	var n: int = 0
-	for on in shields_quadrant_on:
-		if on: n += 1
-	return n
+	# Legacy — always 1 for the single-shield model.
+	return 1
 
 func shields_total_kw() -> float:
 	return float(SHIELDS_LEVEL_KW[clampi(shields_power_level, 0,
-		SHIELDS_LEVEL_KW.size() - 1)]) * float(shields_active_count())
+		SHIELDS_LEVEL_KW.size() - 1)])
 
 func set_shields_power_level(lvl: int) -> void:
 	var l: int = clampi(lvl, 0, shields_power_level_unlocked)
@@ -185,9 +227,9 @@ func set_shields_power_level(lvl: int) -> void:
 	shields_power_level = l
 	# Clamp current charge to new max (don't refill — only the new ceiling).
 	var mx: int = shields_max_charge()
-	for i in range(SHIELDS_QUADRANT_COUNT):
-		if shields_quadrant_charge[i] > mx:
-			shields_quadrant_charge[i] = mx
+	if shields_charge > mx:
+		shields_charge = mx
+	_sync_legacy_quadrants()
 	shields_changed.emit()
 
 func unlock_shields_tier() -> void:
@@ -195,46 +237,19 @@ func unlock_shields_tier() -> void:
 		shields_power_level_unlocked += 1
 		shields_changed.emit()
 
-func set_shields_rotation(rad: float) -> void:
-	shields_rotation_rad = wrapf(rad, 0.0, TAU)
-	shields_changed.emit()
-
-func toggle_shields_quadrant(idx: int) -> void:
-	if idx < 0 or idx >= SHIELDS_QUADRANT_COUNT: return
-	shields_quadrant_on[idx] = not shields_quadrant_on[idx]
-	if shields_quadrant_on[idx]:
-		# Re-arming brings the quadrant up to full charge of the current
-		# power level — the system was already powered, just routed
-		# elsewhere; now it's pointed here.
-		shields_quadrant_charge[idx] = shields_max_charge()
-		_shields_recharge_t[idx] = 0.0
-	shields_changed.emit()
-
-# Convert a world-space hit angle (radians, 0 = +Z FWD, sweeps clockwise
-# looking down) into the quadrant index that currently covers it.
-func shields_quadrant_for_angle(world_angle_rad: float) -> int:
-	var local: float = wrapf(world_angle_rad - shields_rotation_rad, 0.0, TAU)
-	# Each quadrant spans 90° (PI/2 radians). Quadrant 0 = FWD by default
-	# centered on 0 — so its arc is from -PI/4 to +PI/4 in local frame.
-	# Shift by +PI/4 so the arcs become [0..PI/2], [PI/2..PI], etc.
-	var shifted: float = wrapf(local + PI / 4.0, 0.0, TAU)
-	return int(shifted / (PI / 2.0)) % SHIELDS_QUADRANT_COUNT
-
-# Returns true if the hit was absorbed by a shield quadrant.
-func shields_take_hit(world_angle_rad: float) -> bool:
+# Single-shield hit. No angle / quadrant routing — any hit hits THE
+# shield. Returns true iff the hit was absorbed.
+func shields_take_hit() -> bool:
 	if not PowerManager.is_active("shields"):
 		shields_hit.emit(-1, false)
 		return false
-	var q: int = shields_quadrant_for_angle(world_angle_rad)
-	if not shields_quadrant_on[q]:
-		shields_hit.emit(q, false)
+	if shields_charge <= 0:
+		shields_hit.emit(0, false)
 		return false
-	if shields_quadrant_charge[q] <= 0:
-		shields_hit.emit(q, false)
-		return false
-	shields_quadrant_charge[q] -= 1
-	_shields_recharge_t[q] = 0.0  # reset progress toward next +1
-	shields_hit.emit(q, true)
+	shields_charge -= 1
+	_shields_recharge_t = 0.0
+	_sync_legacy_quadrants()
+	shields_hit.emit(0, true)
 	shields_changed.emit()
 	return true
 
@@ -289,6 +304,8 @@ func _process(delta: float) -> void:
 			var rid: String = leak.get("room_id", "")
 			if rid == "" or not room_o2.has(rid): continue
 			set_room_o2(rid, float(room_o2[rid]) - O2_LEAK_DRAIN * delta)
+			# Smoke venting via leaks is handled by SmokeGrid (cells
+			# near the leak position are drained directly there).
 	# 2. Door equalization — current-deck only (room_graph is per-deck).
 	# Skip pairs where we've already processed the reverse direction.
 	var doors: Array = ship.doors
@@ -312,54 +329,77 @@ func _process(delta: float) -> void:
 			var flow: float = O2_DOOR_FLOW * openness * delta * diff * 0.5
 			set_room_o2(room_id, a - flow)
 			set_room_o2(to_id, b + flow)
-	# 3. Recycler refill — gated on power active AND subsystem hp.
+			# Smoke flow between rooms is handled by SmokeGrid (cellular
+			# diffusion that respects door open/closed state at the cell
+			# level), not here.
+	# 3. Recycler refill — gated on power active AND subsystem hp. Also
+	# scrubs smoke from every room when running (ship-wide circulation).
 	if PowerManager.is_active("o2_recycler"):
 		var rec_hp: float = get_subsystem_hp("o2_recycler")
 		if rec_hp > 0.0:
 			var refill: float = O2_RECYCLE_RATE * rec_hp * delta
 			for rid in room_o2.keys():
 				set_room_o2(rid, float(room_o2[rid]) + refill)
+			# Smoke scrubbing is handled by SmokeGrid (uniformly drains
+			# every cell while the recycler is online).
 	# 4. Heat — passive drain everywhere, slight refill from life_support.
 	var heat_delta: float = -HEAT_PASSIVE_DRAIN * delta
 	if PowerManager.is_active("life_support"):
 		heat_delta += HEAT_PASSIVE_DRAIN * 1.5 * delta * get_subsystem_hp("life_support")
 	ship_heat = clampf(ship_heat + heat_delta, 0.0, 1.0)
-	# 4b. Fire + smoke per room.
+	# 4b. Fire per room — Combat owns per-fire intensity now (multi-fire
+	# per room). ShipState's responsibilities here are reduced to:
+	#   - Burning fires consume O2 in their room.
+	#   - O2 starvation no longer wipes room_fire directly; Combat's
+	#     _tick_fires kills individual fires when O2 < FIRE_STARVE_O2.
+	# Self-growth and self-extinguish moved to Combat._tick_fires.
 	for room_id in room_fire.keys():
 		var fire: float = float(room_fire.get(room_id, 0.0))
-		var smoke: float = float(room_smoke.get(room_id, 0.0))
-		var rfid: String = room_id
 		if fire > 0.0:
-			# Burns through O2 fast — drives the room toward suffocation
-			# AND extinguishes the fire when O2 is gone.
-			var current_o2: float = float(room_o2.get(rfid, 1.0))
-			set_room_o2(rfid, current_o2 - FIRE_O2_DRAIN * fire * delta)
-			# Generate smoke proportional to fire intensity.
-			smoke = clampf(smoke + SMOKE_GEN_RATE * fire * delta, 0.0, 1.0)
-			room_smoke[rfid] = smoke
-			room_smoke_changed.emit(rfid, smoke)
-			# Self-extinguish when O2 is starved.
-			if float(room_o2.get(rfid, 1.0)) <= FIRE_STARVE_O2:
-				room_fire[rfid] = 0.0
-				room_fire_changed.emit(rfid, 0.0)
+			var current_o2: float = float(room_o2.get(room_id, 1.0))
+			set_room_o2(room_id, current_o2 - FIRE_O2_DRAIN * fire * delta)
+		# No "else" branch — smoke in a room without active fire DOES NOT
+		# decay on its own. It only leaves via leaks (vacuum), the recycler
+		# (filter), or open-door flow into a less-smoky room. A sealed
+		# compartment stays smoky until you actually vent it.
+	# 4c. Inter-room fire spread through open doors. Hot rooms project heat
+	# into neighbors; once a neighbor's accumulated heat exceeds the limit
+	# it ignites at FIRE_SPREAD_SEED. Closed doors block transfer; heat
+	# decays in unheated rooms so brief exposures don't propagate.
+	var fresh_heat: Dictionary = {}
+	for room_id in room_fire.keys():
+		var src_fire: float = float(room_fire.get(room_id, 0.0))
+		if src_fire < FIRE_SPREAD_MIN: continue
+		for edge in graph.get(room_id, []):
+			var nb: String = edge.get("to", "")
+			if not room_fire.has(nb): continue
+			if float(room_fire[nb]) > 0.0: continue   # already burning
+			var didx: int = edge.get("door", -1)
+			if didx < 0 or didx >= doors.size(): continue
+			var opn: float = float(doors[didx].get("openness", 0.0))
+			if opn < 0.10: continue                    # door effectively shut
+			var gain: float = FIRE_SPREAD_RATE * opn * (src_fire - FIRE_SPREAD_MIN) * delta
+			fresh_heat[nb] = float(fresh_heat.get(nb, 0.0)) + gain
+	# Apply gains, decay any room with no fresh exposure, ignite when ready.
+	for rid in _fire_spread_heat.keys():
+		var h: float = float(_fire_spread_heat[rid])
+		if fresh_heat.has(rid):
+			h += float(fresh_heat[rid])
 		else:
-			# Without active fire, smoke dissipates gradually.
-			if smoke > 0.0:
-				smoke = max(0.0, smoke - SMOKE_DISSIPATE * delta)
-				room_smoke[rfid] = smoke
-				room_smoke_changed.emit(rfid, smoke)
-	# 5. Shields — per-quadrant recharge. Each active quadrant with
-	# charge < max accrues time; every SHIELDS_RECHARGE_S earns +1.
+			h = max(0.0, h - FIRE_SPREAD_DECAY * delta)
+		if h >= FIRE_SPREAD_HEAT and float(room_fire.get(rid, 0.0)) <= 0.0:
+			room_fire[rid] = FIRE_SPREAD_SEED
+			room_fire_changed.emit(rid, FIRE_SPREAD_SEED)
+			h = 0.0
+		_fire_spread_heat[rid] = h
+	# 5. Shield recharge — single charge accumulator. Every
+	# SHIELDS_RECHARGE_S adds +1 up to the tier max.
 	if PowerManager.is_active("shields"):
 		var mx: int = shields_max_charge()
-		var dirty: bool = false
-		for i in range(SHIELDS_QUADRANT_COUNT):
-			if not shields_quadrant_on[i]: continue
-			if shields_quadrant_charge[i] >= mx: continue
-			_shields_recharge_t[i] += delta
-			if _shields_recharge_t[i] >= SHIELDS_RECHARGE_S:
-				_shields_recharge_t[i] -= SHIELDS_RECHARGE_S
-				shields_quadrant_charge[i] = min(
-					shields_quadrant_charge[i] + 1, mx)
-				dirty = true
-		if dirty: shields_changed.emit()
+		if shields_charge < mx:
+			_shields_recharge_t += delta
+			if _shields_recharge_t >= SHIELDS_RECHARGE_S:
+				_shields_recharge_t -= SHIELDS_RECHARGE_S
+				shields_charge = min(shields_charge + 1, mx)
+				_sync_legacy_quadrants()
+				shields_changed.emit()

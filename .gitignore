@@ -52,3 +52,6 @@ Thumbs.db
 desktop.ini
 .idea/
 .vscode/
+
+# Generated output and downloaded reference (not source)
+out/

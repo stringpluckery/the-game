@@ -18,6 +18,7 @@ PowerManager="*res://scripts/PowerManager.gd"
 Resources="*res://scripts/Resources.gd"
 ShipState="*res://scripts/ShipState.gd"
 ConsoleScreens="*res://scripts/ConsoleScreens.gd"
+SmokeGrid="*res://scripts/SmokeGrid.gd"
 
 [display]
 

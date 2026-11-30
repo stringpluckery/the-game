@@ -35,4 +35,7 @@ func on_complete(_actor: Node3D) -> void:
 	var combat: Node = ShipState.combat
 	if combat == null: return
 	if combat.has_method("open_subsystem_console"):
-		combat.open_subsystem_console(addon_id, addon_label, accent)
+		# Pass the whole Area3D so Combat can use its global_transform
+		# (forward direction + position) to frame the screen face
+		# correctly even if the console gets rotated later.
+		combat.open_subsystem_console(addon_id, addon_label, accent, self)

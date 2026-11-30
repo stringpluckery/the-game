@@ -52,12 +52,8 @@ var _mat_floor: StandardMaterial3D = null
 var _mat_door: StandardMaterial3D = null
 var _mat_hull_ext: StandardMaterial3D = null
 
-# Console / screen textures loaded raw from disk at startup. Each subsystem
-# console picks one of these as its emissive face so the panels read as
-# actual screens, not flat painted boxes.
-var _tex_screen_planet: ImageTexture = null   # Screen.jpg — planetary readout
-var _tex_screen_monitor: ImageTexture = null  # MonitorDisplay.png — clean grid
-var _tex_screen_holo: ImageTexture = null     # HoloPanelText.png — text-heavy
+# (Old per-subsystem screen PNGs removed — subsystem consoles now use
+# the scifi_kiosk GLB with the live ConsoleScreens texture overlay.)
 
 const SHIELD_RADIUS := 9.5
 const SHIELD_CENTER := Vector3(0, 0.5, 0.5)
@@ -185,7 +181,10 @@ func _ready() -> void:
 	PowerManager.register_addon("interior_lights", "Interior Lights", 1.5, true)
 	PowerManager.register_addon("exterior_lights", "Exterior Lights", 3.5, false)
 	PowerManager.register_addon("shields", "Shields", 3.5, true, true)
-	PowerManager.register_addon("o2_recycler", "O2 Recycler", 1.0, true, true)
+	# O2 recycler starts INACTIVE so smoke-testing isn't continuously
+	# scrubbed mid-test. Still registered as critical; flip it on via the
+	# life_support console popup when you actually want air filtration.
+	PowerManager.register_addon("o2_recycler", "O2 Recycler", 1.0, false, true)
 	# total active default = 8.0 of 10.0 (stable). Turning on exterior pushes
 	# to 11.5 = critical, demonstrating the system.
 	PowerManager.state_changed.connect(_on_power_state_changed)
@@ -309,65 +308,11 @@ func _emissive_material(base: Color, emission: Color, energy: float = 2.0) -> St
 # ---- Helpers ----
 
 func _load_screen_textures() -> void:
-	# Console / monitor textures live in art/textures/screens/. Loaded
-	# raw via Image.load so the project doesn't need .import sidecars
-	# for first-launch use — same pattern as the leak flipbook.
-	_tex_screen_planet = _load_disk_texture("art/textures/screens/Screen.jpg")
-	_tex_screen_monitor = _load_disk_texture("art/textures/screens/MonitorDisplay.png")
-	_tex_screen_holo = _load_disk_texture("art/textures/screens/HoloPanelText.png")
-
-func _load_disk_texture(path: String) -> ImageTexture:
-	if not FileAccess.file_exists(path):
-		push_warning("[screen] missing: %s" % path)
-		return null
-	var img := Image.new()
-	var err: int = img.load(path)
-	if err != OK:
-		push_warning("[screen] load failed: %s (err=%d)" % [path, err])
-		return null
-	print("[screen] loaded %s — %dx%d" % [path, img.get_width(), img.get_height()])
-	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
-
-func _console_screen_config(addon_id: String) -> Dictionary:
-	# Per-subsystem screen config: which texture + UV crop. The asset
-	# images have a lot of black area; we zoom UVs to focus on the
-	# actual readout content (clock face, gauge strip, text column).
-	#
-	# Returns { tex, uv_scale, uv_offset, rotate90 }.
-	# uv1_scale + uv1_offset map output_uv → source_uv:
-	#   src.x = out.x * scale.x + offset.x
-	#   src.y = out.y * scale.y + offset.y
-	match addon_id:
-		"shields":
-			# Full Screen.jpg — already fills the frame.
-			return {"tex": _tex_screen_planet,
-				"uv_scale": Vector2(1.0, 1.0),
-				"uv_offset": Vector2(0.0, 0.0)}
-		"o2_recycler":
-			# Bottom strip of MonitorDisplay — temp / O2 / energy panel.
-			return {"tex": _tex_screen_monitor,
-				"uv_scale": Vector2(1.0, 0.18),
-				"uv_offset": Vector2(0.0, 0.82)}
-		"life_support":
-			# Top portion of MonitorDisplay — infinity logo + clock + date.
-			return {"tex": _tex_screen_monitor,
-				"uv_scale": Vector2(1.0, 0.46),
-				"uv_offset": Vector2(0.0, 0.0)}
-		"interior_lights":
-			# HoloPanelText has a narrow vertical text column at center
-			# x=0.43-0.57. Zoom into one column, tall and slim, repeated
-			# across the screen so it reads as "wall of telemetry."
-			return {"tex": _tex_screen_holo,
-				"uv_scale": Vector2(0.18, 0.50),
-				"uv_offset": Vector2(0.41, 0.05)}
-		"exterior_lights":
-			return {"tex": _tex_screen_holo,
-				"uv_scale": Vector2(0.18, 0.50),
-				"uv_offset": Vector2(0.41, 0.40)}
-	return {"tex": _tex_screen_planet,
-		"uv_scale": Vector2(1.0, 1.0),
-		"uv_offset": Vector2(0.0, 0.0)}
+	# Subsystem consoles now use the scifi_kiosk GLB with a live
+	# ConsoleScreens texture overlay — no per-subsystem image atlases
+	# need loading here. Kept as a no-op so existing callers in _ready()
+	# don't need a separate edit.
+	pass
 
 func _spawn_scifi_crate(parent: Node3D, variant: int, scale: float = 1.0) -> Node3D:
 	# Instantiate the scifi_crate asset and parent it under `parent`.
@@ -422,7 +367,7 @@ func _place_equipment_panel(pos: Vector3, addon_id: String,
 	var rep: Area3D = EquipmentRepairScript.new()
 	(rep as Object).set("addon_id", addon_id)
 	(rep as Object).set("addon_label", addon_label)
-	rep.sensor_radius = 0.95
+	rep.sensor_radius = 0.14
 	rep.position = pos
 	_build_target.add_child(rep)
 	var body_mat := _hull_material(Color(0.10, 0.09, 0.08), 0.75, 0.30)
@@ -439,24 +384,67 @@ func _place_equipment_panel(pos: Vector3, addon_id: String,
 
 func _place_subsystem_console(pos: Vector3, addon_id: String,
 		addon_label: String, accent: Color) -> Area3D:
-	# Floor-standing podium with a TILTED screen on top (not flat) so the
-	# screen face still reads as a monitor but its face normal has enough
-	# +Y component for the strict top-down camera to render the content.
+	# scifi_kiosk GLB as the physical console body. A small UNSHADED
+	# overlay quad sits in front of the kiosk's screen face, bound to
+	# the live ConsoleScreens texture so the per-subsystem readout
+	# (gauges, ECG, REC blink) shows on the model. Accent rail across
+	# the front preserves per-subsystem color from overhead.
 	#
 	# `pos` is the floor-level placement point; body sits on it.
 	var rep: Area3D = SubsystemRepairScript.new()
 	(rep as Object).set("addon_id", addon_id)
 	(rep as Object).set("addon_label", addon_label)
 	(rep as Object).set("accent", accent)
-	rep.sensor_radius = 1.1
+	rep.sensor_radius = 0.16
 	rep.position = pos
 	_build_target.add_child(rep)
-	# Body — chest-high (0.9m tall), centered y=0.55 so base sits on floor.
-	var body_mat := _hull_material(Color(0.08, 0.10, 0.12), 0.55, 0.30)
-	_box(Vector3(0, 0.55, 0), Vector3(0.7, 0.90, 0.55), body_mat, rep)
-	# Screen material — UNSHADED so room lighting can't fog the screen
-	# (top-down ortho was washing it into a hazy gray). Texture is then
-	# rendered as-is. A modest emission pass on top adds the bloom cue.
+	_build_kiosk_visual(rep, addon_id, accent)
+	return rep
+
+const KIOSK_GLB_PATH := "art/models/scifi_kiosk/scifi_kiosk.glb"
+# Kiosk mesh bounds in its local space: width ~0.36m, height ~1.21m,
+# depth ~0.31m. Screen face sits high on the front of the model. The
+# overlay quad is positioned at the typical screen location; tweak if
+# the GLB's screen ends up offset.
+const KIOSK_SCREEN_OFFSET := Vector3(0.0, 0.95, 0.16)
+const KIOSK_SCREEN_SIZE := Vector2(0.32, 0.22)
+const KIOSK_SCREEN_TILT_DEG := -10.0
+
+# Cached kiosk prototype — loaded once via GLTFDocument so the project
+# doesn't need a .glb.import sidecar. We duplicate(true) per use; mesh
+# and material resources are shared across duplicates so this is cheap.
+static var _kiosk_prototype: Node3D = null
+
+static func _load_kiosk_prototype() -> Node3D:
+	if _kiosk_prototype != null: return _kiosk_prototype
+	if not FileAccess.file_exists(KIOSK_GLB_PATH):
+		push_error("[kiosk] missing GLB: %s" % KIOSK_GLB_PATH)
+		return null
+	var doc := GLTFDocument.new()
+	var state := GLTFState.new()
+	var err: int = doc.append_from_file(KIOSK_GLB_PATH, state)
+	if err != OK:
+		push_error("[kiosk] GLTFDocument load failed err=%d" % err)
+		return null
+	var root: Node = doc.generate_scene(state)
+	if root == null or not (root is Node3D):
+		push_error("[kiosk] generate_scene returned %s" % root)
+		return null
+	_kiosk_prototype = root as Node3D
+	return _kiosk_prototype
+
+static func instantiate_kiosk() -> Node3D:
+	var proto: Node3D = _load_kiosk_prototype()
+	if proto == null: return null
+	return proto.duplicate(0) as Node3D
+
+func _build_kiosk_visual(parent: Node3D, addon_id: String, accent: Color) -> void:
+	# Instance the kiosk GLB as the console body.
+	var kiosk: Node3D = instantiate_kiosk()
+	if kiosk != null:
+		parent.add_child(kiosk)
+	# Live screen overlay — UNSHADED so it reads cleanly under the
+	# top-down ortho camera, just like the old procedural setup did.
 	var screen_tex: Texture2D = ConsoleScreens.get_texture(addon_id)
 	var screen_mat := StandardMaterial3D.new()
 	screen_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -467,39 +455,37 @@ func _place_subsystem_console(pos: Vector3, addon_id: String,
 		screen_mat.emission_enabled = true
 		screen_mat.emission_texture = screen_tex
 		screen_mat.emission = Color(1.0, 1.0, 1.0)
-		screen_mat.emission_energy_multiplier = 0.35
+		screen_mat.emission_energy_multiplier = 0.45
 	else:
 		screen_mat.albedo_color = Color(0.05, 0.08, 0.10)
 		screen_mat.emission_enabled = true
 		screen_mat.emission = accent
 		screen_mat.emission_energy_multiplier = 0.6
-	# Bigger screen surface (0.95 × 0.55) so the texture content has
-	# enough rendered pixels to read at the orthographic camera scale.
-	# Less tilt (-22°) — the user found -38° too steep.
 	var screen_mi := MeshInstance3D.new()
 	var pmesh := PlaneMesh.new()
-	pmesh.size = Vector2(0.95, 0.55)
+	pmesh.size = KIOSK_SCREEN_SIZE
 	screen_mi.mesh = pmesh
 	screen_mi.material_override = screen_mat
 	screen_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	# PlaneMesh face normal points +Y by default. Tilt -22° around X so
-	# the face leans slightly back; still mostly upright (monitor-like).
-	screen_mi.position = Vector3(0, 1.15, -0.02)
-	screen_mi.rotation = Vector3(deg_to_rad(-22.0), 0.0, 0.0)
-	rep.add_child(screen_mi)
-	# Accent rail across the body's front edge — preserves the
-	# per-subsystem color identity from straight overhead.
-	var rail_mat := _emissive_material(Color(0.03, 0.05, 0.07), accent, 1.4)
-	_box(Vector3(0, 1.005, 0.22), Vector3(0.7, 0.012, 0.04),
-		rail_mat, rep, false)
-	return rep
+	# Plane normal points +Y by default. Rotate +90° on X so the plane
+	# faces +Z (forward) with texture-top at world-up and texture-right
+	# at world +X (no mirror, no upside-down — pure axis swap).
+	# Small additional tilt makes the face lean slightly toward player.
+	screen_mi.position = KIOSK_SCREEN_OFFSET
+	screen_mi.rotation = Vector3(
+		deg_to_rad(90.0 + KIOSK_SCREEN_TILT_DEG), 0.0, 0.0)
+	parent.add_child(screen_mi)
+	# (No accent rail — the kiosk GLB has its own design language; an
+	# extra glowing bar across the post looked tacked on. Per-system
+	# color identity is still carried by the popup chrome + the screen
+	# content's accent tint.)
 
 func _scatter_part(pos: Vector3, variant: int, rot_y: float = 0.0,
 		scale: float = 0.35) -> void:
 	# Floor-scattered machine part — small loot cache giving 1 part. Eight
 	# silhouette variants for visual texture; placement uses random ground
 	# spots in the room.
-	var cache: Area3D = _make_loot_cache(pos, {"parts": 1}, "grab part", 0.55, 0.6)
+	var cache: Area3D = _make_loot_cache(pos, {"parts": 1}, "grab part", 0.10, 0.6)
 	var part_node: Node3D = _spawn_machine_part(cache, variant, scale)
 	if part_node:
 		(part_node as Node3D).rotation = Vector3(0, rot_y, 0)
@@ -512,7 +498,7 @@ func _scatter_part(pos: Vector3, variant: int, rot_y: float = 0.0,
 	(cache as Object).set("emissive_to_dim", dot)
 
 func _make_loot_cache(pos: Vector3, contents: Dictionary, verb: String,
-		sensor_r: float = 0.9, hold_s: float = 1.0) -> Area3D:
+		sensor_r: float = 0.125, hold_s: float = 1.0) -> Area3D:
 	# Spawn a LootCache Area3D parented to the current deck root. Callers
 	# add the visible mesh as a child of the returned cache and assign
 	# `cache.emissive_to_dim` to whichever StandardMaterial3D should fade.
@@ -1132,12 +1118,21 @@ func _build_rooms_and_lights(rooms: Array = []) -> void:
 		# clearly from above. Subtle god-rays from each room light.
 		light.light_volumetric_fog_energy = 1.4
 		ambient_lights.append(light)
+		# Materialize the per-system equipment offsets into absolute world
+		# positions so combat code can resolve "nearest equipment in room"
+		# without re-walking the props graph.
+		var sys: String = r["system"]
+		var eq_world: Array = []
+		var offsets: Array = Data.EQUIPMENT_OFFSETS.get(sys, [])
+		for off in offsets:
+			eq_world.append(center + Vector3(off.x, 0.06, off.z))
 		rooms_built.append({
 			"id": r["id"],
 			"center": center,
 			"accent": accent,
 			"system": r["system"],
 			"light": light,
+			"equipment": eq_world,
 		})
 
 func _build_props() -> void:
@@ -1155,16 +1150,9 @@ func _build_props() -> void:
 				bridge_screen.roughness = 0.15
 				bridge_screen.metallic = 0.05
 				bridge_screen.emission_enabled = true
-				if _tex_screen_planet != null:
-					bridge_screen.albedo_texture = _tex_screen_planet
-					bridge_screen.emission_texture = _tex_screen_planet
-					bridge_screen.emission = Color(0.55, 0.85, 1.0)
-					bridge_screen.emission_energy_multiplier = 2.2
-					bridge_screen.albedo_color = Color(0.85, 0.85, 0.85)
-				else:
-					bridge_screen.albedo_color = Color(0.05, 0.08, 0.10)
-					bridge_screen.emission = accent.lerp(Color(0.4, 0.85, 1.0), 0.3)
-					bridge_screen.emission_energy_multiplier = 2.5
+				bridge_screen.albedo_color = Color(0.05, 0.08, 0.10)
+				bridge_screen.emission = accent.lerp(Color(0.4, 0.85, 1.0), 0.3)
+				bridge_screen.emission_energy_multiplier = 2.5
 				# Flat-ish panel tilted slightly toward player on the console top.
 				_box(c + Vector3(0, 0.85, -1.55), Vector3(1.8, 0.05, 0.4),
 					bridge_screen, self, false)
@@ -1194,7 +1182,7 @@ func _build_props() -> void:
 					Color(0.95, 0.62, 0.22), 2.4)
 				var eng_rack: Area3D = _make_loot_cache(
 					c + Vector3(-1.6, 0.85, -0.4),
-					{"parts": 2}, "loot tool rack", 0.8)
+					{"parts": 2}, "loot tool rack", 0.13)
 				_box(Vector3.ZERO, Vector3(0.18, 1.4, 0.5), rack_mat, eng_rack, false)
 				for ry in [-0.45, 0.0, 0.45]:
 					_box(Vector3(-0.10, ry, 0), Vector3(0.04, 0.08, 0.4),
@@ -1220,22 +1208,15 @@ func _build_props() -> void:
 				mon_mat.roughness = 0.18
 				mon_mat.metallic = 0.05
 				mon_mat.emission_enabled = true
-				if _tex_screen_monitor != null:
-					mon_mat.albedo_texture = _tex_screen_monitor
-					mon_mat.emission_texture = _tex_screen_monitor
-					mon_mat.emission = Color(0.55, 0.95, 0.85)
-					mon_mat.emission_energy_multiplier = 2.4
-					mon_mat.albedo_color = Color(0.85, 0.85, 0.85)
-				else:
-					mon_mat.albedo_color = Color(0.05, 0.10, 0.12)
-					mon_mat.emission = Color(0.40, 0.95, 0.85)
-					mon_mat.emission_energy_multiplier = 2.4
+				mon_mat.albedo_color = Color(0.05, 0.10, 0.12)
+				mon_mat.emission = Color(0.40, 0.95, 0.85)
+				mon_mat.emission_energy_multiplier = 2.4
 				_box(c + Vector3(-1.6, 1.6, 1.6), Vector3(0.05, 0.6, 0.8), mon_mat, self, false)
 				# Self-patch interactable hovering at the bunk — costs 1
 				# medbay supply, fully restores crew_hp. Player must walk
 				# back to medbay to heal (no in-field self-stim).
 				var bunk_patch: Area3D = SelfPatchScript.new()
-				bunk_patch.sensor_radius = 1.0
+				bunk_patch.sensor_radius = 0.15
 				bunk_patch.position = c + Vector3(0, 0.55, 1.6)
 				_build_target.add_child(bunk_patch)
 				# Medical cabinet on the wall — lootable, 2 medbay supplies.
@@ -1245,7 +1226,7 @@ func _build_props() -> void:
 					Color(0.55, 0.95, 0.85), 2.0)
 				var med_cab: Area3D = _make_loot_cache(
 					c + Vector3(1.6, 1.3, 1.4),
-					{"medbay": 2}, "loot med cabinet", 0.7)
+					{"medbay": 2}, "loot med cabinet", 0.11)
 				_box(Vector3.ZERO, Vector3(0.10, 0.6, 0.5), med_cab_body, med_cab, false)
 				_box(Vector3(-0.06, 0, 0), Vector3(0.02, 0.5, 0.4), med_cab_strip, med_cab, false)
 				(med_cab as Object).set("emissive_to_dim", med_cab_strip)
@@ -1265,7 +1246,7 @@ func _build_props() -> void:
 				# Toolbox (lootable: 2 parts, 1 scrap) — sits on the bench.
 				var tb_cache: Area3D = _make_loot_cache(
 					c + Vector3(0.7, 0.92, -1.6),
-					{"parts": 2, "scrap": 1}, "loot toolbox", 0.7)
+					{"parts": 2, "scrap": 1}, "loot toolbox", 0.11)
 				var tb_body_mat := _hull_material(Color(0.16, 0.12, 0.07), 0.7, 0.30)
 				var tb_strip_mat := _emissive_material(Color(0.18, 0.12, 0.06),
 					Color(0.95, 0.62, 0.22), 2.2)
@@ -1276,7 +1257,7 @@ func _build_props() -> void:
 				var crate_mat := _hull_material(Color(0.12, 0.10, 0.08), 0.85, 0.1)
 				var w_crate_cache: Area3D = _make_loot_cache(
 					c + Vector3(1.2, 0.4, 1.2),
-					{"parts": 1}, "loot crate", 0.7)
+					{"parts": 1}, "loot crate", 0.11)
 				_box(Vector3.ZERO, Vector3(0.7, 0.8, 0.7), crate_mat, w_crate_cache)
 				var w_crate_dot := _emissive_material(Color(0.12, 0.10, 0.08),
 					Color(0.85, 0.55, 0.20), 1.5)
@@ -1304,14 +1285,14 @@ func _build_props() -> void:
 					Color(0.95, 0.62, 0.32), 1.8)
 				var locker_a: Area3D = _make_loot_cache(
 					c + Vector3(-0.45, 0.7, 1.5),
-					{"scrap": 1, "medbay": 1}, "loot locker", 0.7)
+					{"scrap": 1, "medbay": 1}, "loot locker", 0.11)
 				_box(Vector3.ZERO, Vector3(0.9, 1.4, 0.3), locker_mat, locker_a)
 				_box(Vector3(0, 0.55, 0.16), Vector3(0.78, 0.04, 0.04),
 					locker_strip_a, locker_a, false)
 				(locker_a as Object).set("emissive_to_dim", locker_strip_a)
 				var locker_b: Area3D = _make_loot_cache(
 					c + Vector3(0.45, 0.7, 1.5),
-					{"scrap": 1, "medbay": 1}, "loot locker", 0.7)
+					{"scrap": 1, "medbay": 1}, "loot locker", 0.11)
 				_box(Vector3.ZERO, Vector3(0.9, 1.4, 0.3), locker_mat, locker_b)
 				_box(Vector3(0, 0.55, 0.16), Vector3(0.78, 0.04, 0.04),
 					locker_strip_b, locker_b, false)
@@ -1339,7 +1320,7 @@ func _build_props() -> void:
 					Color(0.95, 0.55, 0.18), 2.6)
 				var fuel_cache: Area3D = _make_loot_cache(
 					c + Vector3(1.5, 0.45, 1.5),
-					{"fuel": 1}, "loot fuel can", 0.7)
+					{"fuel": 1}, "loot fuel can", 0.11)
 				var can_mi := MeshInstance3D.new()
 				var can_mesh := CylinderMesh.new()
 				can_mesh.top_radius = 0.20
@@ -1370,7 +1351,7 @@ func _build_props() -> void:
 					Color(0.55, 0.95, 0.85), 2.0)
 				var oxy_cab: Area3D = _make_loot_cache(
 					c + Vector3(-1.6, 1.0, -0.6),
-					{"medbay": 1, "parts": 1}, "loot filter cabinet", 0.8)
+					{"medbay": 1, "parts": 1}, "loot filter cabinet", 0.13)
 				_box(Vector3.ZERO, Vector3(0.10, 0.8, 0.6), oxy_body, oxy_cab, false)
 				_box(Vector3(0.06, 0, 0), Vector3(0.02, 0.7, 0.5), oxy_strip, oxy_cab, false)
 				(oxy_cab as Object).set("emissive_to_dim", oxy_strip)
@@ -1420,7 +1401,7 @@ func _build_props() -> void:
 					for cz_off in [-0.8, 0.8]:
 						var cargo_cache: Area3D = _make_loot_cache(
 							c + Vector3(cx_off, 0.0, cz_off),
-							crate_contents[ci], "loot crate", 0.85)
+							crate_contents[ci], "loot crate", 0.13)
 						_spawn_scifi_crate(cargo_cache, ci % 2, CRATE_SCALE)
 						# Small amber LED on top — diegetic "ready to loot"
 						# indicator. Dims to dark on completion via the
@@ -1459,8 +1440,13 @@ func _build_doors(door_specs: Array = []) -> void:
 		# CharacterBody3D crew) containing both the visible slab mesh and its
 		# matching BoxShape3D collider. Moves under script control via the
 		# existing _apply_door_pose; physics engine sees the motion correctly.
+		# Door index this iteration will append to. Tagged on each half so
+		# raycasts (flamethrower, future weapons) can identify the door
+		# they hit and damage it via Ship.damage_door(idx, amount).
+		var this_door_idx: int = doors.size()
 		for sign_dir in [-1.0, 1.0]:
 			var half := AnimatableBody3D.new()
+			half.set_meta("door_idx", this_door_idx)
 			var slab_size: Vector3
 			if spec["axis"] == "vert":
 				# Wall runs along Z. Door spans Z, slides in Z.
@@ -1516,7 +1502,7 @@ func _build_doors(door_specs: Array = []) -> void:
 		# DoorRepair Interactable — sits at the door, sensor reaches into
 		# both adjacent rooms so the player can be on either side.
 		var d_repair: Area3D = DoorRepairScript.new()
-		d_repair.sensor_radius = 1.2
+		d_repair.sensor_radius = 0.18
 		(d_repair as Object).set("ship", self)
 		(d_repair as Object).set("door_idx", idx)
 		door_root.add_child(d_repair)
@@ -2049,3 +2035,37 @@ func room_center(id: String) -> Vector3:
 	for r in rooms_built:
 		if r["id"] == id: return r["center"]
 	return Vector3.ZERO
+
+func nearest_equipment(room_id: String, world_pos: Vector3) -> Vector3:
+	# Returns the equipment position in `room_id` closest to `world_pos`
+	# in the horizontal (XZ) plane — top-down view, Y doesn't matter for
+	# proximity. Falls back to the room center if the room has no
+	# equipment entries.
+	for r in rooms_built:
+		if r["id"] != room_id: continue
+		var eq: Array = r.get("equipment", [])
+		if eq.is_empty(): return r["center"]
+		var best: Vector3 = eq[0]
+		var best_d: float = Vector2(best.x - world_pos.x, best.z - world_pos.z).length_squared()
+		for i in range(1, eq.size()):
+			var p: Vector3 = eq[i]
+			var d: float = Vector2(p.x - world_pos.x, p.z - world_pos.z).length_squared()
+			if d < best_d:
+				best_d = d
+				best = p
+		return best
+	return Vector3.ZERO
+
+func door_world_pos(door_idx: int) -> Vector3:
+	if door_idx < 0 or door_idx >= doors.size(): return Vector3.ZERO
+	return doors[door_idx].get("world_pos", Vector3.ZERO)
+
+func deck_root_for_room(room_id: String) -> Node3D:
+	# Returns the deck root node that owns the given room (so callers
+	# can parent per-room VFX under it — VFX then inherits the deck's
+	# visibility, so smoke and fire don't show through to other decks).
+	for d in _decks:
+		for r in d.get("rooms_built", []):
+			if r["id"] == room_id:
+				return d["root"]
+	return null

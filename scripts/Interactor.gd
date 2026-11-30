@@ -11,7 +11,12 @@ extends Area3D
 
 const InteractableScript = preload("res://scripts/Interactable.gd")
 const INTERACT_KEY := KEY_E
-const SENSOR_RADIUS := 1.6
+const SENSOR_RADIUS := 0.50   # crew capsule (0.30) + ~20cm reach
+# Capsule height — must cover from FLOOR-LEVEL (y=0, where console Area3D
+# spheres sit) to ABOVE crew height (y > 1.0, where wall cabinets sit).
+# With crew origin at y=0.65 and this capsule centered there, total
+# height 1.7 spans y=-0.2 to 1.5 — comfortably covers both ranges.
+const SENSOR_HEIGHT := 1.7
 
 signal target_changed(target: Node)
 signal progress_changed(progress: float)
@@ -30,10 +35,16 @@ func _ready() -> void:
 	collision_mask = InteractableScript.INTERACTABLE_LAYER
 	monitoring = true
 	monitorable = false
+	# Capsule-shaped collider so the sensor reaches both floor-level
+	# interactables (consoles, doors at y≈0) AND wall / waist height
+	# ones (cabinets, monitors at y≈1+). A sphere centered at the crew's
+	# origin (y=0.65) doesn't reach floor-level Area3Ds without an
+	# unreasonably large radius.
 	var col := CollisionShape3D.new()
-	var sphere := SphereShape3D.new()
-	sphere.radius = SENSOR_RADIUS
-	col.shape = sphere
+	var capsule := CapsuleShape3D.new()
+	capsule.radius = SENSOR_RADIUS
+	capsule.height = SENSOR_HEIGHT
+	col.shape = capsule
 	add_child(col)
 	area_entered.connect(_on_area_entered)
 	area_exited.connect(_on_area_exited)

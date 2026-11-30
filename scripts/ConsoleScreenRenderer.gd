@@ -206,26 +206,46 @@ func _draw_shields() -> void:
 	var hp: float = ShipState.get_subsystem_hp("shields")
 	var active: bool = PowerManager.is_active("shields")
 	var center := Vector2(SIZE.x * 0.36, SIZE.y * 0.55)
-	# Outer hex (rotating slow)
-	var radius: float = 110.0
+	# Concentric ring per shield charge — outer ring is tier 1, each
+	# inner ring is one additional unlocked tier. Active rings (still
+	# charged) draw bright; depleted rings draw dim until they regen.
 	var rot: float = _time * 0.25
-	_draw_hex_at(center, radius, rot, col, 3.5)
-	# Inner hex scales with HP — visualizes integrity
-	var inner_r: float = lerpf(20.0, 88.0, hp)
-	_draw_hex_at(center, inner_r, -rot * 1.6, col.darkened(0.35), 2.0)
-	# Pulsing dots at each outer hex vertex, animated in sequence
-	for i in range(6):
-		var a: float = -PI / 2.0 + (TAU / 6.0) * i + rot
-		var p: Vector2 = center + Vector2(cos(a), sin(a)) * radius
-		var pulse: float = 0.5 + 0.5 * sin(_time * 4.0 + i * 1.05)
-		draw_circle(p, 4.0 + pulse * 2.5,
-			col.lerp(Color.WHITE, pulse * 0.35))
-	# Cross-hatch (damage striations) — more visible as hp drops
+	var max_charges: int = ShipState.shields_max_charge() if ShipState else 1
+	var cur_charges: int = int(ShipState.shields_charge) if ShipState else 0
+	max_charges = max(1, max_charges)
+	# Outer-most radius. Each inner tier shrinks by RING_STEP px.
+	const RING_STEP := 14.0
+	var outer_r: float = 110.0
+	for ring_idx in range(max_charges):
+		var r: float = outer_r - float(ring_idx) * RING_STEP
+		if r <= 12.0: break
+		var ring_active: bool = ring_idx < cur_charges
+		var ring_col: Color = col if ring_active else col.darkened(0.65)
+		var ring_w: float = 3.5 if ring_active else 1.6
+		# Alternate spin direction per ring so concentric rings counter-
+		# rotate visibly.
+		var ring_rot: float = rot if ring_idx % 2 == 0 else -rot
+		_draw_hex_at(center, r, ring_rot, ring_col, ring_w)
+		# Pulsing vertex dots only on the outermost ACTIVE ring.
+		if ring_idx == 0 and ring_active:
+			for i in range(6):
+				var a: float = -PI / 2.0 + (TAU / 6.0) * i + ring_rot
+				var p: Vector2 = center + Vector2(cos(a), sin(a)) * r
+				var pulse: float = 0.5 + 0.5 * sin(_time * 4.0 + i * 1.05)
+				draw_circle(p, 4.0 + pulse * 2.5,
+					col.lerp(Color.WHITE, pulse * 0.35))
+	# Innermost HP-driven hex — sized off the smallest tier ring.
+	var inner_r: float = lerpf(14.0, 70.0, hp)
+	var smallest_tier_r: float = outer_r - float(max_charges - 1) * RING_STEP
+	inner_r = min(inner_r, smallest_tier_r - 8.0)
+	if inner_r > 8.0:
+		_draw_hex_at(center, inner_r, -rot * 1.6, col.darkened(0.35), 2.0)
+	# Cross-hatch (damage striations) — more visible as hp drops.
 	var hatch_n: int = int((1.0 - hp) * 12.0)
 	for i in range(hatch_n):
 		var a: float = -PI / 2.0 + (TAU / 12.0) * i + rot * 0.4
-		var p1: Vector2 = center + Vector2(cos(a), sin(a)) * (radius - 4)
-		var p2: Vector2 = center - Vector2(cos(a), sin(a)) * (radius - 4)
+		var p1: Vector2 = center + Vector2(cos(a), sin(a)) * (outer_r - 4)
+		var p2: Vector2 = center - Vector2(cos(a), sin(a)) * (outer_r - 4)
 		draw_line(p1, p2, COL_DAMAGED.darkened(0.4), 1.0)
 	# Big numeric HP
 	var pct: int = int(round(hp * 100))

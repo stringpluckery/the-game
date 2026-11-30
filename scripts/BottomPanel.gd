@@ -362,11 +362,7 @@ func _build_quick_menu() -> void:
 		{"text": "damage crew",         "fn": _damage_crew},
 		{"text": "heal crew",           "fn": _heal_crew},
 		{"text": "RESURRECT CREW",      "fn": _resurrect_crew},
-		{"text": "hit shield (legacy)", "fn": _hit_shield},
-		{"text": "shield hit  ↑ FWD",   "fn": func(): _shield_hit_dir(0)},
-		{"text": "shield hit  → STBD",  "fn": func(): _shield_hit_dir(PI * 0.5)},
-		{"text": "shield hit  ↓ AFT",   "fn": func(): _shield_hit_dir(PI)},
-		{"text": "shield hit  ← PORT",  "fn": func(): _shield_hit_dir(PI * 1.5)},
+		{"text": "shield hit",          "fn": func(): _shield_hit_dir(0)},
 		{"text": "shield: unlock next tier", "fn": func(): ShipState.unlock_shields_tier()},
 		{"text": "shield: reset state", "fn": _shield_reset},
 	]:
@@ -403,7 +399,7 @@ func _build_menu_music() -> void:
 	if stream == null: return
 	_menu_music_player = AudioStreamPlayer.new()
 	_menu_music_player.stream = stream
-	_menu_music_player.bus = "Master"  # bypasses tinnitus duck — menu is meta
+	_menu_music_player.bus = "Music"  # dedicated bus for the in-game mixer
 	_menu_music_player.volume_db = -80.0  # silent until paused
 	_menu_music_player.process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(_menu_music_player)
@@ -414,7 +410,7 @@ func _build_ambient_music() -> void:
 	if stream == null: return
 	_ambient_music_player = AudioStreamPlayer.new()
 	_ambient_music_player.stream = stream
-	_ambient_music_player.bus = "Master"
+	_ambient_music_player.bus = "Music"  # dedicated bus for the in-game mixer
 	_ambient_music_player.volume_db = AMBIENT_PEAK_DB
 	_ambient_music_player.process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(_ambient_music_player)
@@ -564,9 +560,10 @@ func _hit_shield() -> void:
 	ship.shield_impact(pos)
 
 func _shield_hit_dir(world_angle_rad: float) -> void:
-	# Run the gameplay-side hit (charge-drop / quadrant decision) AND
-	# the existing visual impact arc so the in-world particle still plays.
-	var absorbed: bool = ShipState.shields_take_hit(world_angle_rad)
+	# Single-shield model: angle is purely for the visual impact spark
+	# placement (we still want different debug buttons to spark different
+	# spots on the bubble). The gameplay-side hit doesn't care about angle.
+	var absorbed: bool = ShipState.shields_take_hit()
 	if ship and ship.has_method("shield_impact"):
 		var dir := Vector2(sin(world_angle_rad), -cos(world_angle_rad))
 		var pos: Vector3 = ship.shield_point_at_dir(dir)
@@ -581,9 +578,8 @@ func _shield_reset() -> void:
 	ShipState.shields_power_level = 1
 	ShipState.shields_power_level_unlocked = 1
 	ShipState.shields_rotation_rad = 0.0
-	ShipState.shields_quadrant_on = [true, true, true, true]
-	var mx: int = ShipState.shields_max_charge()
-	ShipState.shields_quadrant_charge = [mx, mx, mx, mx]
+	ShipState.shields_charge = ShipState.shields_max_charge()
+	ShipState._sync_legacy_quadrants()
 	ShipState.shields_changed.emit()
 
 # ---- Live update helpers (called per-frame from _process) ----
